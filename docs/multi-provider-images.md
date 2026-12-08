@@ -37,3 +37,12 @@ L2普通功能扩展，复用QtNetwork/取消/凭据安全/事务存储，独立
 - 非实现者独立配置/UI61、真实QtNetwork loopback50、原子重试7检查点均通过，独立正常app.pyw smoke退出0；主控与独立者实际查看三平台默认/窄屏截图。见 [独立审查](multi-provider-review.md)。只使用合成数据/Key及loopback，未调用真实付费云端。
 - 网络保留TLS、重定向禁止、无Key独立下载、敏感值反射拒绝、取消和无收费重试；MiniMax仅收费POST超时扩为600秒，检测/下载仍30秒，取消立即返回。没有改Storage/草稿结构/保存事务。
 - 按用户最新授权，下一步直接合并、推送、原生更新安装；真实账户模型权限/云端画面效果未代测，不能将本地mock通过称为真实云出图通过。
+
+
+## 合并、推送与正式安装
+
+按用户最后明确授权，已将feature/multi-provider-images通过非快进提交84f2e6b合并main。使用已有原生更新器--update --no-launch重新安装，未重新导入或覆盖真实草稿。26个程序/资源文件逐一与合并后源码SHA256相符；安装器data_unchanged=true，正式state/binding/revision及assets表在启动后仍与关闭前只读快照相符；数据库完整性ok，原app-settings.json加密字节不变，v1/v2配置仅内存兼容升级。
+
+数据备份：%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-multi-provider-update-20261208-183624；旧程序与安装报告：%LOCALAPPDATA%/Programs/DraftBox/native-backups/20261208T103624Z-update-a9c31c67。均为本机私有目录，未加入Git。桌面/开始菜单/任务栏三个入口的路径、参数与AppID均通过核对，无需重建；从桌面lnk实际启动PID50132，标题草稿箱，Qt窗口、AppID DraftBox.Native.Desktop，无浏览器或其他子进程。未代做任务栏人工点击与真实云收费验收。
+
+本机证据：output/multi-provider-install-before.json、multi-provider-install-result.log、multi-provider-install-verification.json、multi-provider-startup.json。GitHub主线仓库：https://github.com/cjs-linlin/Draft-Management 。正式安装保持原程序/数据位置，MiniMax与硅基API Key由用户日后在对应平台配置；原火山Key未读取为日志或上传。智谱因仅文生图仍按范围暂缓。

@@ -52,3 +52,11 @@
 - 已正常通过本应用IPC关闭两种窗口，并从原桌面快捷方式启动新版。正式PID17796，标题“草稿箱”，窗口类Qt6120QWindowIcon，AppID DraftBox.Native.Desktop；未启动浏览器。原桌面/开始菜单入口有效；关闭阶段发现任务栏lnk已缺失，按同一正式AppID重建本应用lnk并核对属性，未改其他快捷方式；未代做任务栏人工点击/视觉验收。
 - 更新前备份/配置复用已完成，但采集shortcut基线时因任务栏文件缺失报错；安装器本身成功(data_unchanged=true)。后续以已完成的数据备份补做只读签名/程序哈希核验，并恢复缺失的本应用lnk；保留本机output/release-*日志与校验记录，没有回滚或改写草稿。
 - 发布排除真实数据、设置、日志与密钥；待推送历史148个文本/二进制blob检查中仅有本地TLS回环测试fixture的固定私钥命中，非用户凭据，其用途在test_volcengine_images.py的127.0.0.1测试中可查。
+
+
+## 2026-12-08 多平台参考图版本更新
+
+- 用户在增加平台需求后明确“开发完合并上传，重新安装”。多平台已完成，最终完整回归186项为185通过、1系统权限跳过；独立配置/UI61、网络50、原子重试7检查点均通过，产品d799aaf，最后夹具修复a8b448d不改产品。详见multi-provider-images.md和multi-provider-review.md。
+- main合并提交84f2e6b包含火山、MiniMax H3与硅基Qwen Image Edit，智谱官方仅文本因用户限定参考图而暂缓。没有引入文字生图，未更改Storage或草稿格式。
+- 通过--update仅切换程序，26文件SHA256与源码相符；更新前后及启动后正式state/binding/revision、素材表签名不变，原加密设置字节完全保留，sqlite integrity_check=ok。备份在%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-multi-provider-update-20261208-183624；程序备份与安装报告在native-backups/20261208T103624Z-update-a9c31c67。
+- 桌面快捷方式实启PID50132，标题草稿箱、Qt6120QWindowIcon、AppID DraftBox.Native.Desktop，无子进程；桌面/开始菜单/任务栏lnk属性核对通过。本轮未接管鼠标键盘，未发真实云生成请求，未把私人设置/草稿/备份加入Git。

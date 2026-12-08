@@ -6,7 +6,7 @@
 
 ## 项目约定
 
-- desktop-ai-004：多平台仅接参考图模型，MiniMax H3、硅基Qwen Image Edit接入；智谱官方当前仅文本，暂缓，不增加文字模式或忽略参考图。基线main=8005513，当前feature/multi-provider-images，契约docs/multi-provider-images.md。用户最新明确开发完合并上传重新安装，允许验证/独立复审通过后直接合并main、push并原生update，不另索确认；开发测试仍不得使用真实草稿/Key或收费调用。
+- desktop-ai-004：多平台仅接参考图模型，MiniMax H3、硅基Qwen Image Edit接入；智谱官方当前仅文本，暂缓，不增加文字模式或忽略参考图。基线main=8005513，研发分支feature/multi-provider-images已通过完整回归与独立复审并合并main，正式程序已更新；契约与发布记录docs/multi-provider-images.md。用户最新明确开发完合并上传重新安装，允许验证/独立复审通过后直接合并main、push并原生update，不另索确认；开发测试仍不得使用真实草稿/Key或收费调用。
 
 - 2026-12-08发布授权：用户已明确验收“没什么问题，合并推送，重新安装”，允许合并feature/volcengine-ai-settings至main、推送https://github.com/cjs-linlin/Draft-Management，并用原生--update更新正式程序。下方“禁止合并/推送/安装”是验收前历史约束，已由本次明确授权解除；仍须保护数据、密钥和回滚备份。
 

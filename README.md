@@ -2,7 +2,7 @@
 
 ## 统一设置与多平台参考生图
 
-2026-12-08用户验收通过，功能已由 `feature/volcengine-ai-settings` 合并至 `main`，正式程序已更新安装。项目仓库：[Draft-Management](https://github.com/cjs-linlin/Draft-Management)。四分区设置与紧凑AI面板的实现及验证见[迭代记录](docs/ai-layout-iteration.md)。新增多平台实现见[接入记录](docs/multi-provider-images.md)。
+当前 `main` 已包含统一设置、火山方舟、MiniMax H3及硅基流动参考图功能，按用户授权完成合并与正式安装。项目仓库：[Draft-Management](https://github.com/cjs-linlin/Draft-Management)。四分区设置与紧凑AI面板的实现及验证见[迭代记录](docs/ai-layout-iteration.md)。新增多平台实现见[接入记录](docs/multi-provider-images.md)。
 
 - 左下角直接打开设置；顶部仅保留打开文件夹、复制文件夹路径、复制说明文档。设置包括目录/导出/恢复/说明格式、AI凭据/模型/连接检测、独立风格管理、置顶/命名/安全清理。
 - 图片预览右侧支持美化/参考生图、可新增/删除/改名/改模板的动态风格（固定“无”在末尾）、等大四格参考图（主图角标、多图翻页、悬浮删除）、提示词/模型/比例、异步生成和原图对比。粘贴图片只进参考槽，文字照常粘贴。两模式结果都提供次级“覆盖原图”和主“添加到画板”，显式保存后才入库，覆盖历史保留。
