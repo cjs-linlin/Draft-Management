@@ -85,6 +85,11 @@ class NativeInstallTests(unittest.TestCase):
         with zipfile.ZipFile(self.package) as archive:
             entries = {name: archive.read(name) for name in archive.namelist()}
         manifest = json.loads(entries["manifest.json"])
+        # This suite represents the old HTML's v1 export, not the new native
+        # history-inclusive backup. Keep the production freeze gate strict.
+        self.assertFalse(manifest.pop('history', []))
+        manifest.pop('version', None)
+        manifest['format'] = 'draftbox-migration-v1'
         manifest["export"] = {"token": self.token}
         entries["manifest.json"] = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
         with zipfile.ZipFile(self.package, "w", compression=zipfile.ZIP_DEFLATED) as archive:

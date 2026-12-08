@@ -1,0 +1,503 @@
+"""Bounded, asynchronous Ark image requests. No paid retries or credential logs."""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+import ipaddress
+import json
+import math
+from pathlib import Path
+import stat
+import threading
+import weakref
+from urllib.parse import urlsplit, urlunsplit
+
+from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, QRunnable,
+                            QThreadPool, QTimer, QUrl, Signal, Slot)
+from PySide6.QtGui import QImageReader
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+
+MAX_IMAGE_BYTES = 30 * 1024 * 1024
+MAX_INPUT_BYTES = 96 * 1024 * 1024
+MAX_INPUT_IMAGES = 14
+MAX_IMAGE_PIXELS = 36_000_000
+MAX_DECODE_BYTES = 192 * 1024 * 1024
+MAX_JSON_BYTES = 44 * 1024 * 1024
+MAX_PROBE_BYTES = 1024 * 1024
+TOTAL_TIMEOUT_MS = 180_000
+PROBE_TIMEOUT_MS = 30_000
+IDLE_TIMEOUT_MS = 30_000
+_POOL = QThreadPool()
+_POOL.setMaxThreadCount(2)
+_FORMATS = {"jpeg": ("image/jpeg", "jpg"), "jpg": ("image/jpeg", "jpg"),
+            "png": ("image/png", "png"), "webp": ("image/webp", "webp"),
+            "bmp": ("image/bmp", "bmp"), "gif": ("image/gif", "gif"),
+            "tiff": ("image/tiff", "tiff"), "tif": ("image/tiff", "tiff")}
+_SEEDREAM4 = {"doubao-seedream-4-0-250828", "doubao-seedream-4-0-260415",
+              "doubao-seedream-4-0-20260415"}
+_SEEDEDIT = "doubao-seededit-3-0-i2i-250628"
+_RATIOS = {"1:1": 1., "4:3": 4 / 3, "3:4": 3 / 4,
+           "16:9": 16 / 9, "9:16": 9 / 16}
+
+
+class _SafeError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class GeneratedImage:
+    data: bytes = field(repr=False)
+    mime_type: str
+    extension: str
+    width: int
+    height: int
+
+
+def build_prompt(mode: str, user_prompt: str, style_prompt: str) -> str:
+    if mode not in ("beautify", "reference"):
+        raise ValueError("图片模式无效。")
+    if not isinstance(user_prompt, str) or not isinstance(style_prompt, str):
+        raise ValueError("图片提示内容无效。")
+    instruction = ("以第一张图片为原图进行美化，保留主体特征、构图和原意。" if mode == "beautify"
+                   else "以第一张图片为主参考图，结合其他参考图片创作新图。")
+    return "\n\n".join(part for part in (instruction, style_prompt.strip(), user_prompt.strip()) if part)
+
+
+def _validate_url(value: str, allow_loopback_http: bool):
+    if (not isinstance(value, str) or not value or len(value) > 8192
+            or any(ord(c) < 33 for c in value) or "\\" in value):
+        raise _SafeError("API或图片地址无效。")
+    try:
+        parsed = urlsplit(value)
+        loopback = parsed.hostname == "localhost"
+        if parsed.hostname and not loopback:
+            try:
+                loopback = ipaddress.ip_address(parsed.hostname).is_loopback
+            except ValueError:
+                pass
+        permitted = parsed.scheme == "https" or (allow_loopback_http and loopback and parsed.scheme == "http")
+        if (not permitted or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment or parsed.port == 0
+                or not QUrl(value).isValid()):
+            raise ValueError
+        return parsed
+    except ValueError:
+        raise _SafeError("API或图片地址须为有效的HTTPS地址。") from None
+
+
+def _inspect_image(data: bytes, cancelled: threading.Event) -> GeneratedImage:
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        raise _SafeError("图片文件过大或为空。")
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    width, height = size.width(), size.height()
+    if (width < 1 or height < 1 or width * height > MAX_IMAGE_PIXELS
+            or width * height * 8 > MAX_DECODE_BYTES):
+        raise _SafeError("图片尺寸超过安全限制或无法识别。")
+    fmt = bytes(reader.format()).decode("ascii", errors="ignore").lower()
+    if fmt not in _FORMATS:
+        raise _SafeError("图片格式暂不支持。")
+    image = reader.read()
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    if image.isNull() or image.sizeInBytes() > MAX_DECODE_BYTES:
+        raise _SafeError("图片内容损坏或超过安全限制。")
+    mime, extension = _FORMATS[fmt]
+    return GeneratedImage(data, mime, extension, image.width(), image.height())
+
+
+def _read_input(source, cancelled):
+    if isinstance(source, bytes):
+        return source
+    if not isinstance(source, Path) or source.drive.startswith("\\\\"):
+        raise _SafeError("参考图片须为本机文件。")
+    info = source.lstat()
+    if (not stat.S_ISREG(info.st_mode) or source.is_symlink()
+            or getattr(info, "st_file_attributes", 0) & 0x400 or info.st_size > MAX_IMAGE_BYTES):
+        raise _SafeError("参考图片文件无效或过大。")
+    chunks = []
+    length = 0
+    with source.open("rb") as stream:
+        while True:
+            if cancelled.is_set():
+                raise _SafeError("已取消。")
+            chunk = stream.read(min(1024 * 1024, MAX_IMAGE_BYTES + 1 - length))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            length += len(chunk)
+            if length > MAX_IMAGE_BYTES:
+                raise _SafeError("参考图片文件过大。")
+    return b"".join(chunks)
+
+
+def _seedream_size(width: int, height: int, ratio: str) -> str:
+    aspect = width / height if ratio == "original" else _RATIOS[ratio]
+    if not 1 / 16 <= aspect <= 16:
+        raise _SafeError("原图比例超出该模型支持范围。")
+    out_width = max(16, round(math.sqrt(2048 * 2048 * aspect) / 8) * 8)
+    out_height = max(16, round(out_width / aspect / 8) * 8)
+    if not 1280 * 720 <= out_width * out_height <= 4096 * 4096:
+        raise _SafeError("输出图片尺寸无效。")
+    return f"{out_width}x{out_height}"
+
+
+def _prepare_payload(parameters, cancelled):
+    model, prompt, images, ratio = parameters
+    if (not isinstance(model, str) or not model.strip() or len(model) > 256
+            or any(ord(c) < 33 for c in model)):
+        raise _SafeError("图片模型无效。")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 24000 or "\x00" in prompt:
+        raise _SafeError("请填写有效的图片提示。")
+    if not images or len(images) > MAX_INPUT_IMAGES:
+        raise _SafeError("参考图片须为1至14张。")
+    if ratio != "original" and ratio not in _RATIOS:
+        raise _SafeError("图片比例无效。")
+    if model == _SEEDEDIT and (len(images) != 1 or ratio != "original"):
+        raise _SafeError("SeedEdit仅支持单张参考图并跟随原图比例。")
+    if model.startswith("doubao-seedream-5-") and len(images) > 10:
+        raise _SafeError("该Seedream模型最多支持10张参考图片。")
+    encoded = []
+    total = 0
+    primary = None
+    for source in images:
+        if cancelled.is_set():
+            raise _SafeError("已取消。")
+        data = _read_input(source, cancelled)
+        total += len(data)
+        if total > MAX_INPUT_BYTES:
+            raise _SafeError("参考图片总大小超过限制。")
+        inspected = _inspect_image(data, cancelled)
+        if inspected.width <= 14 or inspected.height <= 14 or not 1 / 16 <= inspected.width / inspected.height <= 16:
+            raise _SafeError("参考图片尺寸或比例不受该模型支持。")
+        if model == _SEEDEDIT and (len(data) > 10 * 1024 * 1024 or inspected.extension not in ("jpg", "png")):
+            raise _SafeError("SeedEdit仅支持10MB以内的JPEG或PNG图片。")
+        primary = primary or inspected
+        # Chunking prevents a long Base64 call from holding the interpreter during close.
+        blocks = []
+        for offset in range(0, len(data), 3 * 256 * 1024):
+            if cancelled.is_set():
+                raise _SafeError("已取消。")
+            blocks.append(base64.b64encode(data[offset:offset + 3 * 256 * 1024]))
+        encoded.append("data:" + inspected.mime_type + ";base64," + b"".join(blocks).decode("ascii"))
+    payload = {"model": model, "prompt": prompt, "response_format": "b64_json", "watermark": False,
+               "size": "adaptive" if model == _SEEDEDIT else _seedream_size(primary.width, primary.height, ratio)}
+    if model in _SEEDREAM4:
+        payload.update(size=_seedream_size(primary.width, primary.height, ratio),
+                       sequential_image_generation="disabled", stream=False)
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    # Base64 uses only JSON-safe ASCII. Append bounded chunks rather than asking
+    # Python's JSON encoder to hold the interpreter over a 100MB string.
+    body = QByteArray(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")[:-1])
+    body.append(b',"image":' + (b'[' if len(encoded) > 1 else b''))
+    for index, value in enumerate(encoded):
+        if index:
+            body.append(b',')
+        body.append(b'"')
+        for offset in range(0, len(value), 1024 * 1024):
+            if cancelled.is_set():
+                raise _SafeError("已取消。")
+            body.append(value[offset:offset + 1024 * 1024].encode("ascii"))
+        body.append(b'"')
+    body.append((b']' if len(encoded) > 1 else b'') + b'}')
+    return body
+
+
+def _parse_response(raw, is_probe, cancelled):
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    try:
+        document = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        raise _SafeError("服务返回了无效的JSON。") from None
+    if not isinstance(document, dict) or not isinstance(document.get("data"), list):
+        raise _SafeError("服务返回内容不完整。")
+    items = document["data"]
+    if is_probe:
+        if len(items) > 4096 or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"] or len(item["id"]) > 256 or any(ord(c) < 32 for c in item["id"])
+                for item in items):
+            raise _SafeError("模型列表无效，鉴权未确认。")
+        return {"authenticated": True, "models": [item["id"] for item in items]}
+    if len(items) != 1 or not isinstance(items[0], dict):
+        raise _SafeError("服务未返回单张图片。")
+    item = items[0]
+    if "b64_json" in item:
+        value = item["b64_json"]
+        if not isinstance(value, str) or len(value) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
+            raise _SafeError("返回图片超过安全限制。")
+        try:
+            data = base64.b64decode(value, validate=True)
+        except (ValueError, TypeError):
+            raise _SafeError("服务返回了无效的图片编码。") from None
+        return _inspect_image(data, cancelled)
+    if isinstance(item.get("url"), str):
+        return item["url"]
+    raise _SafeError("服务未返回图片内容。")
+
+
+class _TaskSignals(QObject):
+    completed = Signal(object, str)
+
+
+class _Task(QRunnable):
+    def __init__(self, function, cancelled):
+        super().__init__()
+        self.signals = _TaskSignals()
+        self.function = function
+        self.cancelled = cancelled
+
+    def run(self):
+        try:
+            result = self.function(self.cancelled)
+            error = ""
+        except _SafeError as exc:
+            result, error = None, str(exc)
+        except Exception:
+            result, error = None, "图片处理失败，请检查图片或设置。"
+        if not self.cancelled.is_set():
+            self.signals.completed.emit(result, error)
+        self.function = None
+
+
+class Operation(QObject):
+    succeeded = Signal(object)
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, client, kind, endpoint, api_key, parameters=None):
+        super().__init__(client)
+        # Qt already makes the client own this child. A Python child -> parent
+        # strong reference can release the last parent reference while Qt is
+        # handling this child's DeferredDelete, reentering QObject destruction.
+        self._client = weakref.proxy(client)
+        self._kind, self._endpoint, self._key = kind, endpoint, api_key
+        self._secret = api_key if isinstance(api_key, str) else ""
+        self._parameters = parameters
+        self._terminal = False
+        self._cancelled = threading.Event()
+        event = self._cancelled
+        self.destroyed.connect(lambda: event.set())
+        self._reply = None
+        self._buffer = bytearray()
+        self._limit = MAX_PROBE_BYTES if kind == "probe" else MAX_JSON_BYTES
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(lambda: self._finish(error="请求超时，请稍后手动重试。"))
+        self._start_timer = QTimer(self)
+        self._start_timer.setSingleShot(True)
+        self._start_timer.timeout.connect(self._start)
+        self._start_timer.start(0)
+
+    def cancel(self):
+        if not self._terminal:
+            self._finish(error="已取消。")
+
+    @Slot()
+    def _start(self):
+        if self._terminal:
+            return
+        try:
+            if self._client._closed:
+                raise _SafeError("图片服务已关闭。")
+            parsed = _validate_url(self._endpoint, self._client._allow_loopback_http)
+            if (not isinstance(self._key, str) or not self._key or len(self._key) > 8192
+                    or any(ord(c) < 33 or ord(c) > 126 for c in self._key)):
+                raise _SafeError("请先在AI设置中配置有效的API密钥。")
+            self._timer.start(PROBE_TIMEOUT_MS if self._kind == "probe" else TOTAL_TIMEOUT_MS)
+            if self._kind == "probe":
+                if parsed.query or not parsed.path.endswith("/images/generations"):
+                    raise _SafeError("该地址不支持无生成检测，鉴权未确认。")
+                path = parsed.path[:-len("/images/generations")] + "/models"
+                url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+                self._send(url, "GET", authenticated=True)
+            else:
+                parameters = self._parameters
+                self._parameters = None
+                self._work(lambda event: _prepare_payload(parameters, event), self._prepared)
+        except _SafeError as exc:
+            self._finish(error=str(exc))
+
+    def _work(self, function, callback):
+        if self._terminal:
+            return
+        task = _Task(function, self._cancelled)
+        task.signals.completed.connect(callback)
+        self._task = task
+        _POOL.start(task)
+
+    @Slot(object, str)
+    def _prepared(self, payload, error):
+        if self._terminal:
+            return
+        if error:
+            self._finish(error=error)
+        else:
+            self._send(self._endpoint, "POST", payload, authenticated=True)
+
+    def _send(self, url, method, payload=None, *, authenticated=False):
+        if self._terminal:
+            return
+        try:
+            _validate_url(url, self._client._allow_loopback_http)
+        except _SafeError as exc:
+            self._finish(error=str(exc))
+            return
+        request = QNetworkRequest(QUrl(url))
+        request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
+        request.setAttribute(QNetworkRequest.Attribute.CacheLoadControlAttribute, QNetworkRequest.CacheLoadControl.AlwaysNetwork)
+        request.setAttribute(QNetworkRequest.Attribute.CacheSaveControlAttribute, False)
+        for attribute in (QNetworkRequest.Attribute.CookieLoadControlAttribute,
+                          QNetworkRequest.Attribute.CookieSaveControlAttribute,
+                          QNetworkRequest.Attribute.AuthenticationReuseAttribute):
+            request.setAttribute(attribute, QNetworkRequest.LoadControl.Manual)
+        request.setTransferTimeout(IDLE_TIMEOUT_MS)
+        request.setDecompressedSafetyCheckThreshold(1024 * 1024)
+        request.setRawHeader(b"Accept-Encoding", b"identity")
+        if authenticated:
+            request.setRawHeader(b"Authorization", b"Bearer " + self._key.encode("ascii"))
+        self._key = ""
+        manager = self._client._manager if authenticated else self._client._download_manager
+        self._buffer = bytearray()
+        if method == "POST":
+            request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+            reply = manager.post(request, payload)
+        else:
+            reply = manager.get(request)
+        self._reply = reply
+        reply.setReadBufferSize(min(self._limit + 1, 256 * 1024))
+        reply.metaDataChanged.connect(self._headers)
+        reply.readyRead.connect(self._read)
+        reply.sslErrors.connect(lambda _errors: self._finish(error="TLS证书校验失败，连接已停止。"))
+        reply.finished.connect(self._received)
+
+    @Slot()
+    def _headers(self):
+        if self._terminal or self._reply is None:
+            return
+        length = self._reply.header(QNetworkRequest.KnownHeaders.ContentLengthHeader)
+        if isinstance(length, int) and length > self._limit:
+            self._finish(error="服务响应超过安全限制。")
+
+    @Slot()
+    def _read(self):
+        if self._terminal or self._reply is None:
+            return
+        self._buffer.extend(bytes(self._reply.read(self._limit - len(self._buffer) + 1)))
+        if len(self._buffer) > self._limit:
+            self._finish(error="服务响应超过安全限制。")
+
+    @Slot()
+    def _received(self):
+        if self._terminal or self._reply is None:
+            return
+        self._read()
+        if self._terminal:
+            return
+        reply = self._reply
+        status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
+        if isinstance(status, int) and not 200 <= status < 300:
+            message = ({401: "API密钥无效或已失效。", 403: "API权限不足。",
+                        404: "服务地址不存在或不支持检测，鉴权未确认。",
+                        405: "该服务不支持此操作，鉴权未确认。", 429: "请求受限，请稍后手动重试。"}.get(status)
+                       or ("服务要求重定向，连接已停止。" if 300 <= status < 400 else f"服务请求失败（HTTP {status}）。"))
+            self._finish(error=message)
+            return
+        if reply.error() != QNetworkReply.NetworkError.NoError or not isinstance(status, int):
+            self._finish(error="网络连接失败，请检查网络或服务地址。")
+            return
+        raw, self._buffer = self._buffer, bytearray()
+        self._reply = None
+        reply.deleteLater()
+        if self._kind == "download":
+            self._work(lambda event: _inspect_image(bytes(raw), event), self._decoded)
+        else:
+            is_probe = self._kind == "probe"
+            self._work(lambda event: _parse_response(raw, is_probe, event), self._decoded)
+
+    @Slot(object, str)
+    def _decoded(self, result, error):
+        if self._terminal:
+            return
+        if error:
+            self._finish(error=error)
+        elif isinstance(result, str):
+            if self._secret and self._secret in result:
+                self._finish(error="返回图片地址无效。")
+                return
+            self._kind = "download"
+            self._limit = MAX_IMAGE_BYTES
+            self._send(result, "GET", authenticated=False)
+        else:
+            if (isinstance(result, GeneratedImage) and self._secret
+                    and self._secret.encode("utf-8") in result.data):
+                self._finish(error="服务返回的图片内容无效。")
+                return
+            if (isinstance(result, dict) and self._secret
+                    and any(self._secret in model for model in result.get("models", []))):
+                self._finish(error="模型列表无效，鉴权未确认。")
+                return
+            self._finish(result=result)
+
+    def _finish(self, *, result=None, error=""):
+        if self._terminal:
+            return
+        self._terminal = True
+        self._cancelled.set()
+        self._key, self._secret, self._parameters = "", "", None
+        self._start_timer.stop()
+        self._timer.stop()
+        self._buffer.clear()
+        if self._reply is not None:
+            reply, self._reply = self._reply, None
+            if reply.isRunning():
+                reply.abort()
+            reply.deleteLater()
+        self._client._operations.discard(self)
+        if error:
+            self.failed.emit(error)
+        else:
+            self.succeeded.emit(result)
+        self.finished.emit()
+        self.deleteLater()
+
+
+class ImageClient(QObject):
+    def __init__(self, parent=None, *, allow_loopback_http=False):
+        super().__init__(parent)
+        self._allow_loopback_http = bool(allow_loopback_http)
+        self._manager = QNetworkAccessManager(self)
+        # This manager never sees Authorization, cookies or cached auth from Ark.
+        self._download_manager = QNetworkAccessManager(self)
+        self._operations = set()
+        self._closed = False
+
+    def generate(self, *, endpoint: str, api_key: str, model: str, prompt: str,
+                 images: list[bytes | Path], ratio="original") -> Operation:
+        # No file IO, decoding, Base64 or JSON on the caller's event thread.
+        frozen = tuple(images) if isinstance(images, (list, tuple)) else ()
+        return self._operation("generate", endpoint, api_key, (model, prompt, frozen, ratio))
+
+    def probe(self, *, endpoint: str, api_key: str) -> Operation:
+        return self._operation("probe", endpoint, api_key)
+
+    def _operation(self, kind, endpoint, api_key, parameters=None):
+        operation = Operation(self, kind, endpoint, api_key, parameters)
+        self._operations.add(operation)
+        return operation
+
+    def shutdown(self):
+        self._closed = True
+        for operation in tuple(self._operations):
+            operation.cancel()
+        self._manager.clearAccessCache()
+        self._download_manager.clearAccessCache()

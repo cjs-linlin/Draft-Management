@@ -19,6 +19,7 @@ def arguments():
     parser.add_argument('--verify-install', action='store_true')
     parser.add_argument('--smoke-test', action='store_true')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--preview', action='store_true', help='使用明确隔离目录的功能预览')
     return parser.parse_args()
 
 
@@ -33,8 +34,14 @@ def main():
 
     temporary = tempfile.TemporaryDirectory(prefix='draftbox-native-check-') if args.verify_install else None
     data_dir = Path(temporary.name) if temporary else args.data_dir.resolve()
+    production_data=Path(os.environ.get('LOCALAPPDATA',str(Path.home())))/'DraftBoxDesktop/Native'
+    if args.preview and data_dir==production_data.resolve():
+        raise SystemExit('功能预览必须使用独立数据目录')
     data_dir.mkdir(parents=True, exist_ok=True)
     app_id = getattr(windows, 'APP_ID', 'DraftBox.Native.Desktop')
+    if args.preview:
+        app_id='DraftBox.Native.Preview'
+        windows.APP_ID=app_id
     if sys.platform == 'win32':
         windows.set_app_id()
     application = QtWidgets.QApplication([])
@@ -74,6 +81,8 @@ def main():
     try:
         store = Storage(data_dir)
         window = NativeWindow(store, test_mode=args.smoke_test or args.verify_install)
+        if args.preview:
+            window.setWindowTitle('草稿箱 · 功能预览')
     except Exception as error:
         logger.exception('Native startup failed')
         if store is not None:
@@ -144,8 +153,9 @@ def main():
     if not (args.smoke_test or args.verify_install) and sys.platform == 'win32':
         windows.configure_window(int(window.winId()), Path(__file__).resolve(), data_dir, Path(__file__).parent / 'app.ico')
     def clean_up():
-        preferences.setValue('geometry', window.saveGeometry())
-        preferences.sync()
+        if not (args.smoke_test or args.verify_install):
+            preferences.setValue('geometry', window.saveGeometry())
+            preferences.sync()
         server.close()
         store.close()
         lock.unlock()

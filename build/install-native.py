@@ -28,7 +28,8 @@ import xml.etree.ElementTree as ET
 
 PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_SOURCE = PROJECT / "src/native"
-REQUIRED = ("app.pyw", "ui.py", "storage.py", "migration.py", "legacy_export.js", "windows_integration.py")
+REQUIRED = ("app.pyw", "ui.py", "storage.py", "migration.py", "legacy_export.js", "windows_integration.py",
+            "app_settings.py", "ai_config.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py")
 PROTOCOL_KEY = r"Software\Classes\draftbox-folder"
 
 
@@ -194,10 +195,13 @@ def verify_pythonw(path: Path) -> None:
 def verify_dependencies() -> dict:
     import PySide6
     from PySide6 import QtCore, QtWidgets, QtMultimedia
+    from PySide6 import QtNetwork
+    import win32crypt
     import pythoncom
     from win32com.propsys import propsys
     import psutil
-    return {"python": sys.version.split()[0], "PySide6": PySide6.__version__, "Qt": QtCore.qVersion()}
+    return {"python": sys.version.split()[0], "PySide6": PySide6.__version__, "Qt": QtCore.qVersion(),
+            "QtNetwork": True, "DPAPI": True}
 
 
 @contextmanager
@@ -339,16 +343,120 @@ def validate_source(source: Path) -> list[Path]:
             if path.suffix.lower() == ".svg":
                 validate_svg(path, source)
             files.append(path)
-    required_icons = set(re.findall(r"glyph\s*=\s*['\"]([a-z0-9-]+)['\"]", (source / "ui.py").read_text(encoding="utf-8-sig")))
-    required_icons.update(re.findall(r"icon\(['\"]([a-z0-9-]+)['\"]\)", (source / "ui.py").read_text(encoding="utf-8-sig")))
+    ui_source = '\n'.join(path.read_text(encoding='utf-8-sig') for path in files if path.suffix.lower() in {'.py','.pyw'})
+    required_icons = set(re.findall(r"glyph\s*=\s*['\"]([a-z0-9-]+)['\"]", ui_source))
+    required_icons.update(re.findall(r"icon\(['\"]([a-z0-9-]+)['\"]\)", ui_source))
     if any(not (source / "icons" / f"{name}.svg").is_file() for name in required_icons):
         raise RuntimeError("UI 图标资源不完整")
     return files
 
 
 def install(args, *, after_entry=None) -> dict:
+    if getattr(args,"update",False):
+        return update_native(args,after_switch=after_entry)
+    if not args.migration_report:
+        raise RuntimeError("首次安装必须提供已核验的完整迁移报告")
     with native_data_lock(args.data_dir.resolve()) as lock:
         return _install(args, after_entry=after_entry, data_lock=lock)
+
+
+def data_fingerprints(data: Path) -> dict:
+    """Read bytes only: an updater never opens or migrates the user's SQLite."""
+    result={}
+    def visit(folder):
+        for path in folder.iterdir():
+            if (path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction()) or
+                    path.lstat().st_file_attributes & 0x400):
+                raise RuntimeError('数据目录包含链接，停止程序更新')
+            if path.is_dir():
+                visit(path)
+            elif path.is_file() and path.name!='instance.lock':
+                result[path.relative_to(data).as_posix()]=digest(path)
+    visit(data)
+    return result
+
+
+def update_native(args, *, after_switch=None) -> dict:
+    source,destination,data=args.source_dir.resolve(),args.install_dir.resolve(),args.data_dir.resolve()
+    if not destination.is_dir() or not (destination/'app.pyw').is_file():
+        raise RuntimeError('没有可更新的原生安装')
+    if not (data/'draftbox.sqlite3').is_file():
+        raise RuntimeError('原生主数据库不存在')
+    for first,second in ((source,destination),(data,destination)):
+        if first==second or first.is_relative_to(second) or second.is_relative_to(first):
+            raise RuntimeError('程序源、安装和数据目录必须分离')
+    for path in (source,destination,data):
+        if path.is_symlink() or (hasattr(path,'is_junction') and path.is_junction()):
+            raise RuntimeError('更新目录不接受链接')
+    files=validate_source(source)
+    dependencies=verify_dependencies()
+    verify_pythonw(args.pythonw)
+    token=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-update-')+uuid.uuid4().hex[:8]
+    backup=(args.backup_dir or destination.parent/'native-backups'/token).resolve()
+    if backup.exists() or backup==destination or backup.is_relative_to(destination) or destination.is_relative_to(backup):
+        raise RuntimeError('更新备份目录已存在或与程序重叠')
+    if backup==data or backup.is_relative_to(data) or data.is_relative_to(backup):
+        raise RuntimeError('程序备份不能包含主数据目录')
+    if backup==source or backup.is_relative_to(source) or source.is_relative_to(backup):
+        raise RuntimeError('更新备份不能与源程序重叠')
+    stage=destination.with_name('.'+destination.name+'-update-'+token)
+    moved=switched=False
+    with native_data_lock(data):
+        assert_not_running(destination,data,legacy_profile=None,check_lock=False)
+        before=data_fingerprints(data)
+        backup.mkdir(parents=True)
+        report={'schema':'draftbox-native-update-v1','status':'preparing','install_dir':str(destination),
+                'data_dir':str(data),'source_dir':str(source),'backup_dir':str(backup),
+                'dependencies':dependencies,'files':{},'data_before':before,'shortcuts_modified':False}
+        try:
+            stage.mkdir()
+            for path in files:
+                relative=path.relative_to(source)
+                target=stage/relative
+                target.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copy2(path,target)
+                if digest(path)!=digest(target):
+                    raise RuntimeError('更新程序复制哈希不符')
+                report['files'][relative.as_posix()]=digest(target)
+            verification=backup/'runtime-check.json'
+            checked=subprocess.run([str(args.pythonw.resolve()),str(stage/'app.pyw'),'--verify-install','--output',str(verification)],
+                cwd=stage,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,
+                timeout=60,creationflags=subprocess.CREATE_NO_WINDOW)
+            if checked.returncode!=0 or not verification.is_file() or json.loads(verification.read_text(encoding='utf-8')).get('status')!='ok':
+                raise RuntimeError('更新程序隔离启动检查失败')
+            # A second process must not have appeared between staging and swap.
+            assert_not_running(destination,data,legacy_profile=None,check_lock=False)
+            if data_fingerprints(data)!=before:
+                raise RuntimeError('准备期间数据发生变化，停止更新')
+            write_json(backup/'update-report.json',report)
+            os.replace(destination,backup/'previous-native')
+            moved=True
+            os.replace(stage,destination)
+            switched=True
+            if after_switch:
+                after_switch(0)
+            for relative,expected in report['files'].items():
+                if digest(destination/relative)!=expected:
+                    raise RuntimeError('切换后的程序哈希不符')
+            if data_fingerprints(data)!=before:
+                raise RuntimeError('数据发生变化，保留数据并回退程序')
+            report.update(status='updated',data_unchanged=True)
+            write_json(backup/'update-report.json',report)
+            return {'status':'updated','install_dir':str(destination),'report':str(backup/'update-report.json'),
+                    'data_unchanged':True,'launch':None}
+        except Exception as error:
+            recovery_error=None
+            try:
+                if switched and destination.exists():
+                    os.replace(destination,backup/'failed-native')
+                if moved and (backup/'previous-native').exists():
+                    os.replace(backup/'previous-native',destination)
+            except Exception as rollback_error:
+                recovery_error=type(rollback_error).__name__
+            report.update(status='failed',error_type=type(error).__name__,program_recovered=recovery_error is None,
+                          recovery_error=recovery_error)
+            write_json(backup/'update-report.json',report)
+            raise RuntimeError('原生更新失败，主数据保留；报告：'+str(backup/'update-report.json')) from error
 
 
 def _install(args, *, after_entry=None, data_lock=None) -> dict:
@@ -502,7 +610,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--source-dir", type=Path, default=NATIVE_SOURCE)
     result.add_argument("--install-dir", type=Path, default=local / "Programs/DraftBox/native")
     result.add_argument("--data-dir", type=Path, default=local / "DraftBoxDesktop/Native")
-    result.add_argument("--migration-report", type=Path, required=True)
+    result.add_argument("--migration-report", type=Path)
+    result.add_argument("--update", action="store_true", help="只更新已有原生程序，不迁移数据或改写入口")
     result.add_argument("--legacy-html", type=Path, default=local / "Programs/DraftBox/草稿箱.html")
     result.add_argument("--legacy-profile", type=Path, default=local / "DraftBoxDesktop/ChromeProfile")
     result.add_argument("--shortcuts-root", type=Path)

@@ -7,8 +7,10 @@ snapshot; slow copies never hold the database/state lock.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+from functools import wraps
 import io
 import json
 import math
@@ -29,6 +31,7 @@ DISK_MANIFEST = "草稿箱目录.json"
 AI_INDEX = "目录说明.json"
 DISK_FORMAT = "draftbox-files-v1"
 PACKAGE_FORMAT = "draftbox-migration-v1"
+BACKUP_FORMAT = "draftbox-native-backup-v2"
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 MAX_ASSET_BYTES = 8 * 1024**3
 MAX_TOTAL_BYTES = 32 * 1024**3
@@ -229,6 +232,38 @@ def _prefixes(files):
     return result
 
 
+def _asset_reader(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self._asset_io_lock:
+            self._check()
+            return method(self, *args, **kwargs)
+    return guarded
+
+
+class _AssetLease:
+    def __init__(self, store, sha, path):
+        self.path = path
+        self._store, self._sha = store, sha
+        self._released = False
+
+    def release(self):
+        with self._store._lock:
+            if not self._released:
+                self._released = True
+                count = self._store._pins[self._sha] - 1
+                if count:
+                    self._store._pins[self._sha] = count
+                else:
+                    del self._store._pins[self._sha]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.release()
+
+
 class Storage:
     def __init__(self, data_dir: Path):
         self.data_dir = _absolute(data_dir)
@@ -236,12 +271,15 @@ class Storage:
         self._lock = threading.RLock()
         self._save_lock = threading.Lock()
         self._sync_lock = threading.Lock()
+        self._asset_io_lock = threading.RLock()
         self._folder_lock = threading.RLock()
+        self._pins = {}
         self._verified_assets = {}
         self._closed = False
         self._assets_dir = self.data_dir / "assets"
         self._cache_dir = self.data_dir / "open-cache"
         self._staging_dir = self.data_dir / "staging"
+        self._recovery_dir = self.data_dir / "recovery"
         for folder in (self._assets_dir, self._cache_dir, self._staging_dir):
             _no_links(folder)
             folder.mkdir(exist_ok=True)
@@ -252,8 +290,12 @@ class Storage:
         self._db.execute("PRAGMA synchronous=FULL")
         self._db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self._db.execute("CREATE TABLE IF NOT EXISTS assets (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS asset_history (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         self._db.commit()
         values = dict(self._db.execute("SELECT key,value FROM kv"))
+        self._storage_epoch = _read_json(values.get("storage_epoch", "0").encode())
+        if type(self._storage_epoch) is not int or self._storage_epoch < 0:
+            raise ValidationError("数据库恢复代次无效")
         if "state" not in values:
             self._state, self._revision, self._binding = initial_state(), 0, None
             self._binding_pending = False
@@ -298,6 +340,11 @@ class Storage:
             return self._revision
 
     @property
+    def storage_epoch(self):
+        with self._lock:
+            return self._storage_epoch
+
+    @property
     def binding(self):
         with self._lock:
             return deepcopy(self._binding)
@@ -312,9 +359,10 @@ class Storage:
     def _snapshot(self):
         with self._lock:
             self._check()
+            live = validate_state(self._state)
             return (deepcopy(self._state), self._revision, deepcopy(self._binding),
                     {row[0]: {"sha256": row[1], "size": row[2]}
-                     for row in self._db.execute("SELECT id,sha256,size FROM assets")})
+                     for row in self._db.execute("SELECT id,sha256,size FROM assets") if row[0] in live})
 
     def _ingest(self, source: Path | bytes, expected_size: int) -> dict:
         temporary = self._staging_dir / (uuid.uuid4().hex + ".asset")
@@ -380,33 +428,54 @@ class Storage:
                     raise StorageError("素材文件缺失：" + media_id) from exc
                 checked.add(key)
 
-    def _commit(self, state, records, binding=..., require_empty=False, binding_pending=False):
+    def _commit(self, state, records, binding=..., require_empty=False, binding_pending=False,
+                history=(), storage_epoch=None):
         with self._lock:
             self._check()
             if require_empty and (self._revision != 0 or self._binding is not None):
                 raise StorageError("导入仅支持尚未使用的原生库")
             revision = self._revision + 1
             with self._db:
+                for item in history:
+                    encoded = _json(item).decode("utf-8")
+                    previous = self._db.execute("SELECT payload FROM asset_history WHERE id=?",
+                                                (item["history_id"],)).fetchone()
+                    if previous is not None and previous[0] != encoded:
+                        raise ValidationError("历史记录标识冲突")
+                    self._db.execute("INSERT OR IGNORE INTO asset_history VALUES (?,?)",
+                                     (item["history_id"], encoded))
                 self._put("state", state)
                 self._put("revision", revision)
+                # This table maps current references only. History is a separate,
+                # persistent protection set, never an accidental stale upsert.
+                self._db.execute("DELETE FROM assets")
                 for media_id, record in records.items():
                     self._db.execute("INSERT OR REPLACE INTO assets VALUES (?,?,?)",
                                      (media_id, record["sha256"], record["size"]))
                 if binding is not ...:
                     self._put("binding", binding)
                     self._put("binding_pending", binding_pending)
+                if storage_epoch is not None:
+                    self._put("storage_epoch", storage_epoch)
             self._state, self._revision = deepcopy(state), revision
+            if storage_epoch is not None:
+                self._storage_epoch = storage_epoch
             if binding is not ...:
                 self._binding = deepcopy(binding)
                 self._binding_pending = binding_pending
 
     def save(self, state, additions=None):
+        with self._lock:
+            epoch = self._storage_epoch
         state = deepcopy(state)
         cards = validate_state(state)
         additions = {} if additions is None else additions
         if not isinstance(additions, dict) or not set(additions) <= cards.keys():
             raise ValidationError("新增素材未被草稿引用")
         with self._save_lock:
+            with self._lock:
+                if epoch != self._storage_epoch:
+                    raise StorageError("草稿已恢复，请重新载入后保存")
             _, _, _, records = self._snapshot()
             for media_id, source in additions.items():
                 records[media_id] = self._ingest(source, cards[media_id]["size"])
@@ -416,6 +485,8 @@ class Storage:
     def asset_path(self, media_id) -> Path:
         with self._lock:
             self._check()
+            if media_id not in validate_state(self._state):
+                raise StorageError("素材已删除")
             row = self._db.execute("SELECT sha256,size FROM assets WHERE id=?", (media_id,)).fetchone()
         if row is None:
             raise StorageError("素材不存在")
@@ -424,6 +495,7 @@ class Storage:
             raise StorageError("素材文件缺失或大小错误")
         return path
 
+    @_asset_reader
     def materialize_asset(self, card) -> Path:
         state, _, _, records = self._snapshot()
         actual = validate_state(state).get(card.get("id"))
@@ -438,6 +510,101 @@ class Storage:
             return target
         self._copy_asset(self._asset(record["sha256"]), target, record)
         return target
+
+    def _target_card(self, category_id, page_id, media_id):
+        for category in self._state["categories"]:
+            if category["id"] == category_id:
+                for page in category["pages"]:
+                    if page["id"] == page_id:
+                        for card in page["media"]:
+                            if card["id"] == media_id and card["kind"] == "image":
+                                return page, card
+        raise StorageError("原图片或目标页已不存在")
+
+    def capture_target(self, category_id, page_id, media_id):
+        with self._lock:
+            self._check()
+            self._target_card(category_id, page_id, media_id)
+            row = self._db.execute("SELECT sha256 FROM assets WHERE id=?", (media_id,)).fetchone()
+            if row is None:
+                raise StorageError("原图片缺少素材登记")
+            return {"category_id": category_id, "page_id": page_id, "media_id": media_id,
+                    "source_sha256": row[0], "storage_epoch": self._storage_epoch}
+
+    def pin_asset(self, media_id):
+        with self._asset_io_lock:
+            with self._lock:
+                self._check()
+                card = deepcopy(validate_state(self._state).get(media_id))
+                if card is None:
+                    raise StorageError("素材已删除")
+                row = self._db.execute("SELECT sha256,size FROM assets WHERE id=?", (media_id,)).fetchone()
+                if row is None:
+                    raise StorageError("素材不存在")
+                self._pins[row[0]] = self._pins.get(row[0], 0) + 1
+                lease = _AssetLease(self, row[0], self._asset(row[0]))
+            try:
+                self._verify_assets({media_id: card}, {media_id: {"sha256": row[0], "size": row[1]}})
+                return lease
+            except BaseException:
+                lease.release()
+                raise
+
+    def apply_generated(self, target, data, metadata, action):
+        if (action not in ("overwrite", "new") or not isinstance(data, bytes) or not data
+                or len(data) > MAX_ASSET_BYTES or not isinstance(metadata, dict)):
+            raise ValidationError("生成图片参数无效")
+        if (not isinstance(metadata.get("mime_type"), str)
+                or not metadata["mime_type"].startswith("image/")
+                or not isinstance(metadata.get("extension"), str)
+                or not re.fullmatch(r"[A-Za-z0-9]{1,16}", metadata["extension"])
+                or any(type(metadata.get(key)) is not int or not 0 < metadata[key] <= 100_000
+                       for key in ("width", "height"))):
+            raise ValidationError("生成图片格式无效")
+        if (not isinstance(target, dict) or set(target) != {
+                "category_id", "page_id", "media_id", "source_sha256", "storage_epoch"}):
+            raise ValidationError("生成目标无效")
+        with self._save_lock:
+            with self._lock:
+                self._check()
+                page, old = self._target_card(target["category_id"], target["page_id"], target["media_id"])
+                row = self._db.execute("SELECT sha256,size FROM assets WHERE id=?", (old["id"],)).fetchone()
+                if (target["storage_epoch"] != self._storage_epoch or row is None
+                        or row[0] != target["source_sha256"]):
+                    raise StorageError("原图片已变化，请重新打开图片")
+                state = deepcopy(self._state)
+                old = deepcopy(old)
+                history = []
+                if action == "overwrite":
+                    history.append({"history_id": str(uuid.uuid4()), "category_id": target["category_id"],
+                                    "page_id": target["page_id"], "media_id": old["id"],
+                                    "card": old, "sha256": row[0], "size": row[1],
+                                    "created_at": datetime.now(timezone.utc).isoformat()})
+            self._verify_assets({old["id"]: old}, {old["id"]: {"sha256": row[0], "size": row[1]}})
+            record = self._ingest(data, len(data))
+            _, _, _, records = self._snapshot()
+            new = deepcopy(old)
+            new.update({"ext": metadata["extension"].lower(), "type": metadata["mime_type"],
+                        "size": len(data), "width": metadata["width"], "height": metadata["height"]})
+            if action == "new":
+                new["id"] = str(uuid.uuid4())
+                new["created"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+                new["title"] = old["title"] + " · AI"
+            new["name"] = Path(old["name"]).stem + "." + new["ext"]
+            for category in state["categories"]:
+                if category["id"] == target["category_id"]:
+                    for page in category["pages"]:
+                        if page["id"] == target["page_id"]:
+                            if action == "new":
+                                page["media"].append(new)
+                            else:
+                                page["media"] = [new if c["id"] == old["id"] else c for c in page["media"]]
+            cards = validate_state(state)
+            records[new["id"]] = record
+            self._verify_assets(cards, records, force_hash=False)
+            self._commit(state, {key: records[key] for key in cards}, history=history)
+            return {"state": self.state, "revision": self.revision, "media_id": new["id"],
+                    "storage_epoch": self.storage_epoch}
 
     def _read_manifest(self, root: Path, check_paths=True):
         _no_links(root)
@@ -612,7 +779,9 @@ class Storage:
         return self._child(root, relative)
 
     def page_directory(self, category_id, page_id, create=True):
-        state, _, binding, _ = self._snapshot()
+        with self._lock:
+            state, _, binding, _ = self._snapshot()
+            epoch = self._storage_epoch
         parts = None
         for ci, category in enumerate(state["categories"]):
             if category["id"] == category_id:
@@ -622,6 +791,9 @@ class Storage:
         if parts is None:
             raise ValidationError("页面不属于当前分类")
         with self._folder_lock:
+            with self._lock:
+                if epoch != self._storage_epoch:
+                    raise StorageError("草稿已恢复，请重新打开目录")
             root, manifest = self._bound_root(binding, check_paths=False)
             relative = "/".join(parts)
             if create:
@@ -699,7 +871,7 @@ class Storage:
             temporary.unlink(missing_ok=True)
 
     def sync(self):
-        with self._sync_lock:
+        with self._sync_lock, self._asset_io_lock:
             state, revision, binding, records = self._snapshot()
             cards = validate_state(state)
             # This streams bytes without holding the state lock.
@@ -781,8 +953,10 @@ class Storage:
                         candidate.rmdir()
                 self._write_manifest(root, binding["rootId"], files, retained_dirs, revision)
             return {"revision": revision, "synced_revision": revision, "files": len(files),
+                    "storage_epoch": self.storage_epoch,
                     "rootId": binding["rootId"], "root": str(root), "index": index}
 
+    @_asset_reader
     def describe(self):
         state, revision, binding, records = self._snapshot()
         cards = validate_state(state)
@@ -796,6 +970,7 @@ class Storage:
                 "media": [{"id": key, "size": records[key]["size"], "sha256": records[key]["sha256"]}
                           for key in cards], "binding": binding}
 
+    @_asset_reader
     def export_index(self, destination: Path):
         state, _, binding, records = self._snapshot()
         self._verify_assets(validate_state(state), records)
@@ -817,20 +992,113 @@ class Storage:
         _atomic_bytes(target, json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8"))
         return target
 
-    def export_backup(self, path: Path):
+    @_asset_reader
+    def description_text(self, include_absolute_paths=False, group_by_category=True):
         state, revision, binding, records = self._snapshot()
-        cards = validate_state(state)
-        self._verify_assets(cards, records)
+        self._verify_assets(validate_state(state), records)
+        _, index = self._disk_snapshot(state, binding or {"path": ""}, records)
+        if include_absolute_paths and binding is not None:
+            with self._folder_lock:
+                _, manifest = self._bound_root(binding, check_paths=False)
+                if manifest.get("revision") != revision:
+                    raise StorageError("保存目录尚未同步最新草稿")
+        lines = ["# 草稿箱说明", ""]
+        def heading(value):
+            return str(value).replace("\r", " ").replace("\n", " ")
+        def code(value):
+            # Variable fences preserve names containing literal backticks.
+            fence = "`" * (max([len(m.group()) for m in re.finditer(r"`+", value)] or [0]) + 1)
+            return fence + " " + value + " " + fence
+        for category in index["categories"]:
+            if group_by_category:
+                lines.extend(["## " + heading(category["title"]), ""])
+            for page in category["pages"]:
+                label = page["title"] if group_by_category else category["title"] + " / " + page["title"]
+                lines.extend([("### " if group_by_category else "## ") + heading(label), ""])
+                lines.extend(["文字文件：" + code(page["text_file"]["relative_path"]), ""])
+                if include_absolute_paths and binding:
+                    lines.extend(["绝对路径：" + code(page["text_file"]["absolute_path"]), ""])
+                for card in page["text_cards"]:
+                    lines.extend(["#### " + card["title"], "", card["content"], ""])
+                for asset in page["assets"]:
+                    lines.extend(["- " + heading(asset["title"]) + "：" + code(asset["relative_path"])])
+                    if include_absolute_paths and binding:
+                        lines.append("  绝对路径：" + code(asset["absolute_path"]))
+                lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def export_description(self, path, include_absolute_paths=False, group_by_category=True,
+                           *, expected_revision=None, expected_epoch=None):
+        # Render without the save lock. Publication is the commit point: reject
+        # a changed snapshot before replacing an existing user output.
+        with self._lock:
+            self._check()
+            revision=self._revision if expected_revision is None else expected_revision
+            epoch=self._storage_epoch if expected_epoch is None else expected_epoch
+            binding=deepcopy(self._binding)
+        text = self.description_text(include_absolute_paths, group_by_category)
         target = _absolute(path)
         if target.is_relative_to(self.data_dir):
-            raise StorageError("备份不能覆盖应用主数据")
+            raise StorageError("说明文档不能覆盖应用主数据")
+        with self._save_lock:
+            with self._lock:
+                self._check()
+                if (type(revision) is not int or type(epoch) is not int or
+                        revision!=self._revision or epoch!=self._storage_epoch or binding!=self._binding):
+                    raise StorageError('草稿已变化，未覆盖原说明文档')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_bytes(target, text.encode("utf-8"))
+        return target
+
+    def _history(self):
+        with self._lock:
+            self._check()
+            return [_read_json(row[0].encode("utf-8")) for row in
+                    self._db.execute("SELECT payload FROM asset_history ORDER BY id")]
+
+    def _validate_history(self, item):
+        fields = {"history_id", "category_id", "page_id", "media_id", "card", "sha256", "size", "created_at"}
+        if (not isinstance(item, dict) or set(item) != fields
+                or any(not isinstance(item[key], str) or not 0 < len(item[key]) <= 256
+                       for key in ("history_id", "category_id", "page_id", "media_id", "created_at"))
+                or not isinstance(item["sha256"], str) or not HASH.fullmatch(item["sha256"])
+                or type(item["size"]) is not int or not 0 <= item["size"] <= MAX_ASSET_BYTES):
+            raise ValidationError("历史记录无效")
+        card = item["card"]
+        test_state = {"version": 1, "activeCategory": item["category_id"], "categories": [
+            {"id": item["category_id"], "name": "history", "activePage": item["page_id"], "pages": [
+                {"id": item["page_id"], "text": [], "media": [card]}]}]}
+        validate_state(test_state)
+        if card["id"] != item["media_id"] or card["size"] != item["size"] or card["kind"] != "image":
+            raise ValidationError("历史记录与旧卡片不一致")
+        return item
+
+    @_asset_reader
+    def export_backup(self, path: Path):
+        return self._write_backup(path)
+
+    def _write_backup(self, path, private=False):
+        # The caller holds asset_io for the complete snapshot/read lifetime.
+        with self._lock:
+            state, revision, binding, records = self._snapshot()
+            history = self._history()
+        cards = validate_state(state)
+        self._verify_assets(cards, records)
+        if (len(cards) + len(history) > MAX_ENTRIES
+                or sum(records[key]["size"] for key in cards) + sum(h["size"] for h in history) > MAX_TOTAL_BYTES):
+            raise ValidationError("备份素材数量或总容量过大")
+        target = _absolute(path)
+        if target.is_relative_to(self.data_dir):
+            if not private or target.parent != self._recovery_dir or not re.fullmatch(r"before-restore-[0-9a-f]{32}\.zip", target.name):
+                raise StorageError("备份不能覆盖应用主数据")
+        elif private:
+            raise StorageError("恢复前备份路径无效")
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(".draftbox-" + uuid.uuid4().hex + ".zip")
-        media = []
+        media, exported_history = [], []
         try:
             with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-                for number, key in enumerate(cards):
-                    record = records[key]
+                def write_blob(record, number):
                     relative = f"assets/{number}.bin"
                     sha, size = hashlib.sha256(), 0
                     with self._asset(record["sha256"]).open("rb") as source, archive.open(relative, "w", force_zip64=True) as output:
@@ -840,142 +1108,331 @@ class Storage:
                             size += len(block)
                     if (sha.hexdigest(), size) != (record["sha256"], record["size"]):
                         raise StorageError("导出时素材校验失败")
-                    media.append({"id": key, "path": relative, **record})
-                info = {"format": PACKAGE_FORMAT, "state": state, "media": media,
+                    return relative
+                for key in cards:
+                    record = records[key]
+                    media.append({"id": key, "path": write_blob(record, len(media)), **record})
+                for item in history:
+                    self._validate_history(item)
+                    exported_history.append({**item, "path": write_blob(item, len(media) + len(exported_history))})
+                if len(media) + len(exported_history) > MAX_ENTRIES:
+                    raise ValidationError("备份项目过多")
+                info = {"format": BACKUP_FORMAT, "version": 2, "state": state, "media": media,
+                        "history": exported_history,
                         "binding": {"name": Path(binding["path"]).name, "rootId": binding["rootId"]} if binding else None,
                         "native_revision": revision}
-                archive.writestr("manifest.json", _json(info))
+                encoded = _json(info)
+                if len(encoded) > MAX_MANIFEST_BYTES:
+                    raise ValidationError("备份清单过大")
+                archive.writestr("manifest.json", encoded)
             with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
             _no_links(target)
             os.replace(temporary, target)
+            return target
         finally:
             temporary.unlink(missing_ok=True)
 
-    def import_package(self, path: Path, binding_path=None, expected_root_id=None):
+    @contextmanager
+    def _validated_package(self, path):
         source = _absolute(path)
         if not source.is_file():
-            raise StorageError("迁移包不存在")
+            raise StorageError("备份包不存在")
         if source.stat().st_size > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES + MAX_ENTRIES * 1024:
-            raise ValidationError("迁移包文件容量过大")
-        with self._save_lock, self._sync_lock:
+            raise ValidationError("备份包文件容量过大")
+        staging = Path(tempfile.mkdtemp(prefix="import-", dir=self._staging_dir))
+        try:
+            try:
+                with source.open("rb") as stream:
+                    package_sha = hashlib.sha256()
+                    for block in iter(lambda: stream.read(CHUNK), b""):
+                        package_sha.update(block)
+                    stream.seek(0)
+                    with zipfile.ZipFile(stream, "r") as archive:
+                        infos = archive.infolist()
+                        names = [item.filename for item in infos]
+                        if len(infos) > MAX_ENTRIES + 1 or len({n.casefold() for n in names}) != len(names):
+                            raise ValidationError("备份包项目过多或重复路径")
+                        for item in infos:
+                            mode = (item.external_attr >> 16) & 0xFFFF
+                            if (item.orig_filename != item.filename or item.is_dir() or stat.S_ISLNK(mode)
+                                    or (mode and stat.S_IFMT(mode) not in (0, stat.S_IFREG)) or item.flag_bits & 1
+                                    or (item.filename != "manifest.json" and not re.fullmatch(r"assets/[0-9]+\.bin", item.filename))):
+                                raise ValidationError("备份包包含越界、链接或未支持项目")
+                            limit = MAX_MANIFEST_BYTES if item.filename == "manifest.json" else MAX_ASSET_BYTES
+                            if not 0 <= item.file_size <= limit:
+                                raise ValidationError("备份包单项容量过大")
+                        if sum(i.file_size for i in infos) > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES:
+                            raise ValidationError("备份包总容量过大")
+                        if "manifest.json" not in names:
+                            raise ValidationError("备份包缺少清单")
+                        manifest = _read_json(archive.read("manifest.json"))
+                        if not isinstance(manifest, dict) or manifest.get("format") not in (PACKAGE_FORMAT, BACKUP_FORMAT):
+                            raise ValidationError("备份包版本无效")
+                        native = manifest["format"] == BACKUP_FORMAT
+                        if native and (type(manifest.get("version")) is not int or manifest["version"] != 2):
+                            raise ValidationError("原生备份包版本无效")
+                        state = manifest.get("state")
+                        cards = validate_state(state)
+                        items = manifest.get("media")
+                        history_items = manifest.get("history") if native else []
+                        if not isinstance(items, list) or len(items) != len(cards) or not isinstance(history_items, list):
+                            raise ValidationError("备份包素材登记数量不一致")
+                        package_binding = manifest.get("binding")
+                        if package_binding is not None and (not isinstance(package_binding, dict)
+                                or not isinstance(package_binding.get("name"), str)
+                                or (package_binding.get("rootId") is not None and (not isinstance(package_binding["rootId"], str)
+                                    or not ROOT_ID.fullmatch(package_binding["rootId"])))):
+                            raise ValidationError("备份包绑定信息无效")
+                        records, staged, history, history_ids = {}, {}, [], set()
+                        expected = {"manifest.json"}
+                        expected_fold, name_set, total = {"manifest.json"}, set(names), 0
+                        for number, item in enumerate(items + history_items):
+                            if not isinstance(item, dict):
+                                raise ValidationError("素材登记无效")
+                            relative = item.get("path")
+                            if (not isinstance(relative, str) or not re.fullmatch(r"assets/[0-9]+\.bin", relative)
+                                    or relative.casefold() in expected_fold
+                                    or type(item.get("size")) is not int or not 0 <= item["size"] <= MAX_ASSET_BYTES
+                                    or not isinstance(item.get("sha256"), str) or not HASH.fullmatch(item["sha256"])):
+                                raise ValidationError("素材登记路径、大小或哈希无效")
+                            expected.add(relative)
+                            expected_fold.add(relative.casefold())
+                            total += item["size"]
+                            if total > MAX_TOTAL_BYTES:
+                                raise ValidationError("备份包素材总容量过大")
+                            if number < len(items):
+                                key = item.get("id")
+                                if not isinstance(key, str) or key not in cards or key in records or item["size"] != cards[key]["size"]:
+                                    raise ValidationError("素材登记 ID 或大小无效")
+                                records[key] = {"sha256": item["sha256"], "size": item["size"]}
+                            else:
+                                entry = self._validate_history({k: v for k, v in item.items() if k != "path"})
+                                if entry["history_id"] in history_ids:
+                                    raise ValidationError("备份包历史记录重复")
+                                history_ids.add(entry["history_id"])
+                                history.append(entry)
+                            if relative not in name_set or archive.getinfo(relative).file_size != item["size"]:
+                                raise ValidationError("备份包素材缺失或大小不一致")
+                            output_path = staging / (str(number) + ".bin")
+                            sha, size = hashlib.sha256(), 0
+                            with archive.open(relative, "r") as incoming, output_path.open("xb") as output:
+                                for block in iter(lambda: incoming.read(CHUNK), b""):
+                                    size += len(block)
+                                    if size > item["size"]:
+                                        raise ValidationError("解压素材超过登记大小")
+                                    sha.update(block)
+                                    output.write(block)
+                                output.flush()
+                                os.fsync(output.fileno())
+                            if (sha.hexdigest(), size) != (item["sha256"], item["size"]):
+                                raise ValidationError("素材 SHA-256 或大小不一致")
+                            if item["sha256"] in staged and staged[item["sha256"]][1] != item["size"]:
+                                raise ValidationError("同一素材哈希大小不一致")
+                            staged[item["sha256"]] = (output_path, size)
+                        if set(names) != expected or set(records) != set(cards):
+                            raise ValidationError("备份包存在未登记项目或缺失引用")
+                yield {"state": state, "records": records, "history": history, "staged": staged,
+                       "binding": package_binding, "package_sha256": package_sha.hexdigest()}
+            except (zipfile.BadZipFile, KeyError, EOFError, RuntimeError) as exc:
+                if isinstance(exc, StorageError):
+                    raise
+                raise ValidationError("备份包损坏或无法读取") from exc
+        finally:
+            if not staging.resolve().is_relative_to(self._staging_dir.resolve()):
+                raise StorageError("暂存路径越界，已停止清理")
+            _no_links(staging)
+            shutil.rmtree(staging)
+
+    def _publish_package(self, package):
+        for sha, (source, size) in package["staged"].items():
+            if self._ingest(source, size) != {"sha256": sha, "size": size}:
+                raise ValidationError("暂存素材在提交前发生变化")
+
+    def import_package(self, path: Path, binding_path=None, expected_root_id=None):
+        with self._save_lock, self._sync_lock, self._asset_io_lock, self._folder_lock:
             if self.revision != 0 or self.binding is not None:
                 raise StorageError("导入仅支持尚未使用的原生库")
-            staging = Path(tempfile.mkdtemp(prefix="import-", dir=self._staging_dir))
-            try:
-                try:
-                    with source.open("rb") as package_stream:
-                        # Keep one file descriptor throughout: its hash and imported bytes agree.
-                        package_sha = hashlib.sha256()
-                        for block in iter(lambda: package_stream.read(CHUNK), b""):
-                            package_sha.update(block)
-                        package_stream.seek(0)
-                        with zipfile.ZipFile(package_stream, "r") as archive:
-                            infos = archive.infolist()
-                            if len(infos) > MAX_ENTRIES + 1:
-                                raise ValidationError("迁移包文件过多")
-                            names = [item.filename for item in infos]
-                            name_set = set(names)
-                            if len({name.casefold() for name in names}) != len(names):
-                                raise ValidationError("迁移包包含重复路径")
-                            for item in infos:
-                                if item.orig_filename != item.filename:
-                                    raise ValidationError("迁移包文件名包含截断字符")
-                                if (item.filename != "manifest.json" and not re.fullmatch(r"assets/[0-9]+\.bin", item.filename)):
-                                    raise ValidationError("迁移包包含越界或未支持路径")
-                                mode = (item.external_attr >> 16) & 0xFFFF
-                                if item.is_dir() or stat.S_ISLNK(mode) or (mode and stat.S_IFMT(mode) not in (0, stat.S_IFREG)) or item.flag_bits & 1:
-                                    raise ValidationError("迁移包包含链接、目录或加密项目")
-                                limit = MAX_MANIFEST_BYTES if item.filename == "manifest.json" else MAX_ASSET_BYTES
-                                if item.file_size < 0 or item.file_size > limit:
-                                    raise ValidationError("迁移包单项容量过大")
-                            if sum(item.file_size for item in infos) > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES:
-                                raise ValidationError("迁移包总容量过大")
-                            if "manifest.json" not in names:
-                                raise ValidationError("迁移包缺少清单")
-                            manifest = _read_json(archive.read("manifest.json"))
-                            if not isinstance(manifest, dict) or manifest.get("format") != PACKAGE_FORMAT:
-                                raise ValidationError("迁移包版本无效")
-                            state = manifest.get("state")
-                            cards = validate_state(state)
-                            items = manifest.get("media")
-                            if not isinstance(items, list) or len(items) != len(cards):
-                                raise ValidationError("迁移包素材登记数量不一致")
-                            package_binding = manifest.get("binding")
-                            if package_binding is not None:
-                                if (not isinstance(package_binding, dict) or not isinstance(package_binding.get("name"), str)
-                                        or (package_binding.get("rootId") is not None and
-                                            (not isinstance(package_binding["rootId"], str) or not ROOT_ID.fullmatch(package_binding["rootId"])))):
-                                    raise ValidationError("迁移包绑定信息无效")
-                            expected = {"manifest.json"}
-                            expected_fold = {"manifest.json"}
-                            records, staged, total = {}, {}, 0
-                            for item in items:
-                                if not isinstance(item, dict):
-                                    raise ValidationError("素材登记无效")
-                                key, relative = item.get("id"), item.get("path")
-                                if (not isinstance(key, str) or key not in cards or key in records
-                                        or not isinstance(relative, str) or not re.fullmatch(r"assets/[0-9]+\.bin", relative)
-                                        or relative.casefold() in expected_fold
-                                        or type(item.get("size")) is not int or item["size"] != cards[key]["size"]
-                                        or not isinstance(item.get("sha256"), str) or not HASH.fullmatch(item["sha256"])):
-                                    raise ValidationError("素材登记 ID、路径、大小或哈希无效")
-                                expected.add(relative)
-                                expected_fold.add(relative.casefold())
-                                if relative not in name_set or archive.getinfo(relative).file_size != item["size"]:
-                                    raise ValidationError("迁移包素材缺失或大小不一致")
-                                total += item["size"]
-                                if total > MAX_TOTAL_BYTES:
-                                    raise ValidationError("迁移包素材总容量过大")
-                                output_path = staging / (str(len(records)) + ".bin")
-                                sha, size = hashlib.sha256(), 0
-                                with archive.open(relative, "r") as stream, output_path.open("xb") as output:
-                                    for block in iter(lambda: stream.read(CHUNK), b""):
-                                        size += len(block)
-                                        if size > item["size"]:
-                                            raise ValidationError("迁移素材解压超过登记大小")
-                                        sha.update(block)
-                                        output.write(block)
-                                    output.flush()
-                                    os.fsync(output.fileno())
-                                if (sha.hexdigest(), size) != (item["sha256"], item["size"]):
-                                    raise ValidationError("迁移素材 SHA-256 或大小不一致")
-                                records[key] = {"sha256": item["sha256"], "size": item["size"]}
-                                staged[key] = output_path
-                            if set(names) != expected or set(records) != set(cards):
-                                raise ValidationError("迁移包存在未登记项目或缺失引用")
-                            binding = None
-                            binding_pending = False
-                            if binding_path is not None:
-                                if (expected_root_id is not None and package_binding and package_binding.get("rootId") and
-                                        expected_root_id != package_binding["rootId"]):
-                                    raise ValidationError("迁移包与所选目录标识不一致")
-                                binding, _, disk_manifest = self._binding_candidate(binding_path, expected_root_id, importing=True)
-                                binding_pending = disk_manifest is None
-                            elif expected_root_id is not None:
-                                raise ValidationError("目录标识必须与明确目录路径一同使用")
-                            # Full package validation precedes publication of any database reference.
-                            for key in cards:
-                                actual = self._ingest(staged[key], cards[key]["size"])
-                                if actual != records[key]:
-                                    raise ValidationError("暂存素材在提交前发生变化")
-                            self._commit(state, records, binding=binding, require_empty=True,
-                                         binding_pending=binding_pending)
-                except (zipfile.BadZipFile, KeyError, EOFError, RuntimeError) as exc:
-                    if isinstance(exc, StorageError):
-                        raise
-                    raise ValidationError("迁移包损坏或无法读取") from exc
+            with self._validated_package(path) as package:
+                package_binding = package["binding"]
+                binding, binding_pending = None, False
+                if binding_path is not None:
+                    if (expected_root_id is not None and package_binding and package_binding.get("rootId")
+                            and expected_root_id != package_binding["rootId"]):
+                        raise ValidationError("迁移包与所选目录标识不一致")
+                    binding, _, disk_manifest = self._binding_candidate(binding_path, expected_root_id, importing=True)
+                    binding_pending = disk_manifest is None
+                elif expected_root_id is not None:
+                    raise ValidationError("目录标识必须与明确目录路径一同使用")
+                self._publish_package(package)
+                self._commit(package["state"], package["records"], binding=binding, require_empty=True,
+                             binding_pending=binding_pending, history=package["history"])
                 result = self.describe()
-                result.update({"verified": True, "package_sha256": package_sha.hexdigest()})
+                result.update({"verified": True, "package_sha256": package["package_sha256"]})
                 return result
-            finally:
-                if not staging.resolve().is_relative_to(self._staging_dir.resolve()):
-                    raise StorageError("迁移暂存路径越界，已停止清理")
-                _no_links(staging)
-                shutil.rmtree(staging)
+
+    @staticmethod
+    def _check_cancel(cancel_token):
+        if cancel_token is None:
+            return
+        if callable(cancel_token):
+            cancelled = cancel_token()
+        elif hasattr(cancel_token, "is_set"):
+            cancelled = cancel_token.is_set()
+        else:
+            cancelled = getattr(cancel_token, "cancelled", False)
+            if callable(cancelled):
+                cancelled = cancelled()
+        if cancelled:
+            raise StorageError("恢复已取消")
+
+    def restore_backup(self, path, expected_revision, cancel_token=None):
+        self._check_cancel(cancel_token)
+        with self._validated_package(path) as package:
+            self._check_cancel(cancel_token)
+            with self._save_lock, self._sync_lock, self._asset_io_lock, self._folder_lock:
+                with self._lock:
+                    self._check()
+                    if type(expected_revision) is not int or self._revision != expected_revision:
+                        raise StorageError("草稿已变化，请重新确认恢复")
+                self._check_cancel(cancel_token)
+                backup_path = self._recovery_dir / ("before-restore-" + uuid.uuid4().hex + ".zip")
+                self._write_backup(backup_path, private=True)
+                # Verify the durable recovery package before publishing any new blob.
+                with self._validated_package(backup_path):
+                    pass
+                self._check_cancel(cancel_token)
+                self._publish_package(package)
+                self._check_cancel(cancel_token)
+                # Cancellation has no effect after entering this atomic commit.
+                self._commit(package["state"], package["records"], history=package["history"],
+                             storage_epoch=self._storage_epoch + 1)
+                return {"state": self.state, "revision": self.revision, "backup_path": str(backup_path),
+                        "storage_epoch": self.storage_epoch}
+
+    @staticmethod
+    def _file_signature(info):
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
+
+    def _cleanup_candidates(self):
+        # Called only behind the maintenance barrier. Unknown files, staging and
+        # recovery remain untouched. Remaining cache files protect source blobs.
+        with self._lock:
+            self._check()
+            cards = validate_state(self._state)
+            records = {r[0]: r[1] for r in self._db.execute("SELECT id,sha256 FROM assets")}
+            protected = {records[key] for key in cards}
+            protected.update(item["sha256"] for item in self._history())
+            protected.update(self._pins)
+            pinned = set(self._pins)
+        candidates = []
+        _no_links(self._cache_dir)
+        for folder in self._cache_dir.iterdir():
+            if HASH.fullmatch(folder.name) and not _linked(folder) and folder.is_dir():
+                cached = list(folder.iterdir())
+                if cached:
+                    protected.add(folder.name)
+                if folder.name in pinned:
+                    continue
+                for path in cached:
+                    if (not re.fullmatch(r"[A-Za-z0-9]{1,16}", path.suffix[1:])
+                            or not 0 < len(path.stem) <= 82 or safe_name(path.stem) != path.stem or _linked(path)):
+                        continue
+                    try:
+                        info = path.lstat()
+                        if (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                                and _digest(path) == (folder.name, info.st_size)
+                                and self._file_signature(path.lstat()) == self._file_signature(info)):
+                            candidates.append((path, self._file_signature(info)))
+                    except (OSError, StorageError):
+                        continue
+        _no_links(self._assets_dir)
+        for folder in self._assets_dir.iterdir():
+            if not re.fullmatch(r"[0-9a-f]{2}", folder.name) or _linked(folder) or not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                if not re.fullmatch(r"[0-9a-f]{64}\.bin", path.name):
+                    continue
+                sha = path.stem
+                if sha[:2] != folder.name or sha in protected or _linked(path):
+                    continue
+                try:
+                    info = path.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                            or _digest(path) != (sha, info.st_size)
+                            or self._file_signature(path.lstat()) != self._file_signature(info)):
+                        continue
+                    candidates.append((path, self._file_signature(info)))
+                except (OSError, StorageError):
+                    continue
+        return candidates
+
+    def cleanup_preview(self):
+        with self._save_lock, self._sync_lock, self._asset_io_lock:
+            candidates = self._cleanup_candidates()
+            return {"count": len(candidates), "bytes": sum(sig[2] for _, sig in candidates),
+                    "revision": self.revision}
+
+    def _delete_candidate(self, path, signature):
+        _no_links(path)
+        if self._file_signature(path.lstat()) != signature:
+            return False
+        if os.name != "nt":
+            # The product is Windows-only. Without an OS exclusive-delete handle
+            # there is no proof that another process is not using this file.
+            return False
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        create.restype = wintypes.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        disposition = kernel.SetFileInformationByHandle
+        disposition.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        disposition.restype = wintypes.BOOL
+        # No sharing: open readers/writers in other processes make this fail.
+        # Delete the verified object through its handle, never by a raced name.
+        handle = create(str(path), 0x80000000 | 0x10000, 0, None, 3, 0x00200000, None)
+        if handle == ctypes.c_void_p(-1).value:
+            return False
+        try:
+            _no_links(path)
+            if self._file_signature(path.lstat()) != signature:
+                return False
+            delete = wintypes.BOOL(True)
+            return bool(disposition(handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)))
+        finally:
+            close(handle)
+
+    def cleanup_orphans(self, expected_revision):
+        with self._save_lock, self._sync_lock, self._asset_io_lock:
+            if type(expected_revision) is not int or expected_revision != self.revision:
+                raise StorageError("草稿已变化，请重新预览清理")
+            candidates = self._cleanup_candidates()
+            count, size = 0, 0
+            attempted = set()
+            # Cache removal can release an orphan source SHA. Re-evaluate once;
+            # a failed exclusive open leaves its cache and source protected.
+            for pass_number in range(2):
+                for path, signature in candidates:
+                    if path in attempted:
+                        continue
+                    attempted.add(path)
+                    try:
+                        if self._delete_candidate(path, signature):
+                            count += 1
+                            size += signature[2]
+                    except (OSError, StorageError):
+                        continue
+                if pass_number == 0:
+                    candidates = self._cleanup_candidates()
+            return {"count": count, "bytes": size, "revision": self.revision}
 
     def close(self):
-        with self._save_lock, self._sync_lock, self._lock:
+        with self._save_lock, self._sync_lock, self._asset_io_lock, self._lock:
             if not self._closed:
                 self._db.close()
                 self._closed = True
