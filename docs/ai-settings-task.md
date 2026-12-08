@@ -1,5 +1,7 @@
 # AI图片与统一设置任务 desktop-ai-001
 
+> 后续 desktop-ai-002 已按用户要求升级四分区、自由风格与一屏布局。最新需求/实现/验证见 [ai-layout-iteration.md](ai-layout-iteration.md)，以下为首轮功能与历史验证记录。
+
 日期2026-12-08。用户已确认接口/安全方案，并明确要求补充影响文件后直接开独立分支实施。本任务在feature/volcengine-ai-settings完成，main停留在现有源码基线c53064d；不合并、不推送，用户验收后决定。
 
 ## 已确认需求

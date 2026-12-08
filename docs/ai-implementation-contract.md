@@ -1,5 +1,7 @@
 # desktop-ai-001 精确实施契约
 
+> desktop-ai-002 的 schema v2 / 四分区 / 动态风格 / 无滚动面板 / watermark=false 以 [ai-layout-iteration.md](ai-layout-iteration.md) 为准，覆盖本文相关历史契约。
+
 依据已确认任务及独立裁决ai-decision.md。本文将裁决中的示意签名收敛为并行实现必须一致的API；若有冲突，及时找root统一，不能各自改名。root负责ui.py/app.pyw/settings_dialog.py/安装更新及集成；各实施者仅在各自worktree写分配文件并提交，不合并main、不推送。
 
 ## 配置与网络（网络组）

@@ -18,3 +18,22 @@
 ## 验证
 
 合成旧配置（含修改模板/DPAPI）升级、增删改/全删/取消/重开、坏样本拒绝和原子失败保旧、各模型请求watermark false；真实QtNetwork loopback与原网络回归。UI实际操作并截图默认1280x704/752、1920x1080、540x460；四分区全控件及AI参数/生成完全可见、geometry containment/scroll range 0、多个自定义风格/13refs可管理、下拉箭头像素/弹出选择/关闭/边缘屏幕定位。原粘贴/生成/保存/目录/备份/恢复/清理回归；不调用真实付费服务。交付改动摘要、测试结果与截图要点，当前分支保留待用户验收。
+
+
+## 完成记录（2026-12-08）
+
+- 开发与修复提交：10e5ef8（schema v2 / ai_config）、4e10aa4（watermark）、78d8080（紧凑布局与风格管理）、8234c0f（独立审查问题修复）。全部位于 feature/volcengine-ai-settings；main 仍 c53064d，未合并或推送。
+- 设置四分区全部使用直接布局，不再含页面 QScrollArea；AI 工具面板也无 QScrollArea。默认及窄窗口直接显示所有表单操作，提示词弹性伸缩；多风格/参考图小型翻页，固定“无”在胶囊末尾。长名称展示省略但保留完整原值，提示模板保留编辑器内部滚动。
+- 全部生图分支（含自定义/精修）实际 loopback 请求含 watermark:false；未调用火山真实云端，不能将该验证称作云端效果验收。
+- 新旧配置、DPAPI 密文延续、风格 CRUD/全删/取消、原子保存及备份凭据排除经过实际验证。风格数据持久化于 app-settings.json；ai_config.py 仅负责配置逻辑，用户模板不写 Python 源码。
+- 独立检查发现并闭环：打开设置后缩小主窗口时 overlay 不随动；跨屏窗口内下拉菜单钳制到原主屏；新增/加载长风格名称被200字符编辑限制静默截断。修复只涉及当前设置/AI弹窗、共享下拉控件与风格编辑，未扩改全局 Modal。最终 owner Move/Resize 同步、viewport 分页即时重算、控件中心所在屏幕定位、长名完整保留均通过。
+
+## 实测结果与证据
+
+- 完整现有 unittest discover（78d8080）：134 项，133 通过、1 项 Windows symlink 权限不可用跳过，退出0，231.025秒。包括配置、真实 QtNetwork loopback、原生UI、存储、备份恢复、迁移、安装、更新、旧导出回归。日志 [ai-layout-unit-tests.log](../output/ai-layout-unit-tests.log)。
+- 三项边界修复后的最终受影响 UI 组合回归（8234c0f）：test_ai_widgets、test_ai_integration、test_compact_layout、test_ui_flow 共34项全部通过，55.237秒。包含7项新布局专项：长名称（新建240字符/合法已加载40000字符）、反复owner缩放、双800x800虚拟屏实际popup定位、风格翻页/删除/重启与none锁定。日志 [ai-layout-final-ui-tests.log](../output/ai-layout-final-ui-tests.log)。两组为重复覆盖，不能相加当作不同用例总量。
+- 现有 independent_ai_acceptance.py 的 settings/forms/layout/ui 四组共5条端到端操作链均通过；旧滚动定位断言升级为四分区及可见控件完整包含，无 ensureWidgetVisible 或先滚到底的方式。涵盖绑定/导出/恢复/清理、GET-only探测、QtNetwork→AI→真实合成Storage、9MP异步粘贴/关闭与小窗页脚。
+- 非实现者独立复测：见 [独立审查](ai-layout-review.md)。仅离屏Qt与合成数据，没有接管鼠标键盘，没有读取真实用户Key、将真实草稿用于测试或发起付费出图。
+- 截图已实际检查：[默认双列接口页](../output/ai-layout-independent-review/settings-ai-1280x704.png)、[独立风格分区](../output/ai-layout-independent-review/settings-styles-1280x704.png)、[540×460忙碌/错误/多参考图](../output/ai-layout-independent-review/ai-busy-error-refs-540x460.png)、[主窗口缩小后设置随动](../output/ai-layout-independent-review/settings-owner-shrink-after-fix.png)。所有可操作控制完整包含于各自页面/面板，风格列表实际 scroll range=0，生成按钮完整；超长单行内容用原生编辑水平访问或省略+完整tooltip。
+- 功能预览已正常重新打开，后台确认 PID 34076 的可见窗口标题“草稿箱 · 功能预览 - 草稿箱”。直接使用既有 output/ai-settings-preview/data；未重新初始化或清空。正式程序/任务栏入口未替换，等待用户验收。入口 [草稿箱-功能预览.lnk](../output/ai-settings-preview/草稿箱-功能预览.lnk)。
+- 静态检查：Python编译与安装源文件完整性已由上述测试覆盖；git -c core.whitespace=cr-at-eol diff --check 通过（项目保留既有Windows文档换行）。

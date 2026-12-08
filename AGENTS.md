@@ -6,6 +6,8 @@
 
 ## 项目约定
 
+- desktop-ai-002 最新迭代以 docs/ai-layout-iteration.md 为准，覆盖下述历史三分区/固定六风格描述：当前为四分区、动态风格 CRUD、默认 watermark=false、真实无滚动容器布局。仍在 feature/volcengine-ai-settings；正式安装/真实草稿不得用于测试，不合并或推送。
+
 - desktop-ai-001：统一三分区设置与火山方舟图片功能在feature/volcengine-ai-settings开发。main固定c53064d，未获用户验收前不合并、不推送、不关闭/替换现用正式窗口或程序；只使用合成隔离data-dir的功能预览。依据docs/ai-settings-task.md及ai-implementation-contract.md，当前验证见独立审查/测试报告。
 - 新设置为独立app-settings.json，DPAPI Key不得写state/日志/草稿备份或被提交Git。复制说明为Markdown正文，与.md导出共格式规则；旧镜像JSON兼容。备份v2含覆盖history并读旧v1；不得放宽空库import守卫冒充非空恢复，不得以清理名义删除有效/history/pin或未知文件。
 - 本轮开发检查完成：代码eec02f0经独立复审与13项独立操作验收通过；现为用户验收阶段。预览目录output/ai-settings-preview/data后续由用户使用即视为用户数据，不得清空/重置或读取密钥；回归继续用独立TemporaryDirectory。GUI预览AppID为DraftBox.Native.Preview，旧正式AppID不改。
