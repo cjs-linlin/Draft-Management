@@ -1,4 +1,4 @@
-"""Bounded, asynchronous Ark image requests. No paid retries or credential logs."""
+"""Bounded, asynchronous reference-image requests. No paid retries or credential logs."""
 from __future__ import annotations
 
 import base64
@@ -17,6 +17,8 @@ from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, QRunnable,
 from PySide6.QtGui import QImageReader
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
+from image_platforms import PROVIDER_DEFAULTS, reference_limits
+
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
 MAX_INPUT_BYTES = 96 * 1024 * 1024
 MAX_INPUT_IMAGES = 14
@@ -25,6 +27,8 @@ MAX_DECODE_BYTES = 192 * 1024 * 1024
 MAX_JSON_BYTES = 44 * 1024 * 1024
 MAX_PROBE_BYTES = 1024 * 1024
 TOTAL_TIMEOUT_MS = 180_000
+MINIMAX_TIMEOUT_MS = 600_000
+MAX_MINIMAX_REQUEST_BYTES = 64 * 1024 * 1024
 PROBE_TIMEOUT_MS = 30_000
 IDLE_TIMEOUT_MS = 30_000
 _POOL = QThreadPool()
@@ -150,6 +154,17 @@ def _seedream_size(width: int, height: int, ratio: str) -> str:
 
 
 def _prepare_payload(parameters, cancelled):
+    # Keep the original four-parameter preparation seam for existing callers/tests.
+    return _prepare_reference_payload("volcengine", parameters, cancelled)
+
+
+def _prepare_provider_payload(provider, parameters, cancelled):
+    if provider == "volcengine":
+        return _prepare_payload(parameters, cancelled)
+    return _prepare_reference_payload(provider, parameters, cancelled)
+
+
+def _prepare_reference_payload(provider, parameters, cancelled):
     model, prompt, images, ratio = parameters
     if (not isinstance(model, str) or not model.strip() or len(model) > 256
             or any(ord(c) < 33 for c in model)):
@@ -160,10 +175,18 @@ def _prepare_payload(parameters, cancelled):
         raise _SafeError("参考图片须为1至14张。")
     if ratio != "original" and ratio not in _RATIOS:
         raise _SafeError("图片比例无效。")
-    if model == _SEEDEDIT and (len(images) != 1 or ratio != "original"):
+    if provider == "volcengine" and model == _SEEDEDIT and (len(images) != 1 or ratio != "original"):
         raise _SafeError("SeedEdit仅支持单张参考图并跟随原图比例。")
-    if model.startswith("doubao-seedream-5-") and len(images) > 10:
+    if provider == "volcengine" and model.startswith("doubao-seedream-5-") and len(images) > 10:
         raise _SafeError("该Seedream模型最多支持10张参考图片。")
+    try:
+        limits = reference_limits(provider, model)
+    except ValueError as exc:
+        raise _SafeError(str(exc)) from None
+    if len(images) > limits["max_images"]:
+        raise _SafeError(f"该模型最多支持{limits['max_images']}张参考图片。")
+    if limits["original_ratio_only"] and ratio != "original":
+        raise _SafeError("该模型仅支持跟随原图比例。")
     encoded = []
     total = 0
     primary = None
@@ -177,7 +200,13 @@ def _prepare_payload(parameters, cancelled):
         inspected = _inspect_image(data, cancelled)
         if inspected.width <= 14 or inspected.height <= 14 or not 1 / 16 <= inspected.width / inspected.height <= 16:
             raise _SafeError("参考图片尺寸或比例不受该模型支持。")
-        if model == _SEEDEDIT and (len(data) > 10 * 1024 * 1024 or inspected.extension not in ("jpg", "png")):
+        if provider == "minimax" and (not 128 <= inspected.width <= 8192
+                or not 128 <= inspected.height <= 8192
+                or not 1 / 4 <= inspected.width / inspected.height <= 4):
+            raise _SafeError("MiniMax参考图片须为128至8192像素且长宽比不超过4:1。")
+        if provider == "minimax" and inspected.extension not in ("jpg", "png", "webp"):
+            raise _SafeError("MiniMax参考图片仅支持JPEG、PNG或WEBP。")
+        if provider == "volcengine" and model == _SEEDEDIT and (len(data) > 10 * 1024 * 1024 or inspected.extension not in ("jpg", "png")):
             raise _SafeError("SeedEdit仅支持10MB以内的JPEG或PNG图片。")
         primary = primary or inspected
         # Chunking prevents a long Base64 call from holding the interpreter during close.
@@ -187,9 +216,17 @@ def _prepare_payload(parameters, cancelled):
                 raise _SafeError("已取消。")
             blocks.append(base64.b64encode(data[offset:offset + 3 * 256 * 1024]))
         encoded.append("data:" + inspected.mime_type + ";base64," + b"".join(blocks).decode("ascii"))
-    payload = {"model": model, "prompt": prompt, "response_format": "b64_json", "watermark": False,
-               "size": "adaptive" if model == _SEEDEDIT else _seedream_size(primary.width, primary.height, ratio)}
-    if model in _SEEDREAM4:
+    payload = {"model": model, "prompt": prompt}
+    if provider == "volcengine":
+        payload.update(response_format="b64_json", watermark=False,
+                       size="adaptive" if model == _SEEDEDIT else _seedream_size(primary.width, primary.height, ratio))
+    elif provider == "minimax":
+        aspect = primary.width / primary.height if ratio == "original" else _RATIOS[ratio]
+        if not 1 / 3 <= aspect <= 3:
+            raise _SafeError("MiniMax输出比例须在1:3至3:1之间，请选择其他比例。")
+        payload.update(response_format="url", n=1,
+                       size=_seedream_size(primary.width, primary.height, ratio))
+    if provider == "volcengine" and model in _SEEDREAM4:
         payload.update(size=_seedream_size(primary.width, primary.height, ratio),
                        sequential_image_generation="disabled", stream=False)
     if cancelled.is_set():
@@ -197,30 +234,44 @@ def _prepare_payload(parameters, cancelled):
     # Base64 uses only JSON-safe ASCII. Append bounded chunks rather than asking
     # Python's JSON encoder to hold the interpreter over a 100MB string.
     body = QByteArray(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")[:-1])
-    body.append(b',"image":' + (b'[' if len(encoded) > 1 else b''))
+    if provider == "minimax":
+        body.append(b',"images":[')
+    elif provider == "volcengine":
+        body.append(b',"image":' + (b'[' if len(encoded) > 1 else b''))
     for index, value in enumerate(encoded):
-        if index:
+        if provider == "siliconflow":
+            name = "image" if index == 0 else f"image{index + 1}"
+            body.append(f',"{name}":'.encode("ascii"))
+        elif index:
             body.append(b',')
+        if provider == "minimax":
+            body.append(b'{"image_url":')
         body.append(b'"')
         for offset in range(0, len(value), 1024 * 1024):
             if cancelled.is_set():
                 raise _SafeError("已取消。")
             body.append(value[offset:offset + 1024 * 1024].encode("ascii"))
         body.append(b'"')
-    body.append((b']' if len(encoded) > 1 else b'') + b'}')
+        if provider == "minimax":
+            body.append(b'}')
+    body.append((b']' if provider == "minimax" or (provider == "volcengine" and len(encoded) > 1) else b'') + b'}')
+    if provider == "minimax" and body.size() > MAX_MINIMAX_REQUEST_BYTES:
+        # Count the final UTF-8 JSON, including Base64, field wrappers and prompt.
+        raise _SafeError("MiniMax完整请求超过64MiB限制，请减少参考图片或文件大小。")
     return body
 
 
-def _parse_response(raw, is_probe, cancelled):
+def _parse_response(raw, is_probe, cancelled, provider="volcengine"):
     if cancelled.is_set():
         raise _SafeError("已取消。")
     try:
         document = json.loads(raw)
     except (ValueError, TypeError, RecursionError):
         raise _SafeError("服务返回了无效的JSON。") from None
-    if not isinstance(document, dict) or not isinstance(document.get("data"), list):
+    collection = "images" if provider == "siliconflow" and not is_probe else "data"
+    if not isinstance(document, dict) or not isinstance(document.get(collection), list):
         raise _SafeError("服务返回内容不完整。")
-    items = document["data"]
+    items = document[collection]
     if is_probe:
         if len(items) > 4096 or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
                 or not item["id"] or len(item["id"]) > 256 or any(ord(c) < 32 for c in item["id"])
@@ -273,13 +324,14 @@ class Operation(QObject):
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, client, kind, endpoint, api_key, parameters=None):
+    def __init__(self, client, kind, endpoint, api_key, parameters=None, provider="volcengine"):
         super().__init__(client)
         # Qt already makes the client own this child. A Python child -> parent
         # strong reference can release the last parent reference while Qt is
         # handling this child's DeferredDelete, reentering QObject destruction.
         self._client = weakref.proxy(client)
         self._kind, self._endpoint, self._key = kind, endpoint, api_key
+        self._provider = provider
         self._secret = api_key if isinstance(api_key, str) else ""
         self._parameters = parameters
         self._terminal = False
@@ -308,21 +360,28 @@ class Operation(QObject):
         try:
             if self._client._closed:
                 raise _SafeError("图片服务已关闭。")
+            if not isinstance(self._provider, str) or self._provider not in PROVIDER_DEFAULTS:
+                raise _SafeError("该平台尚无已接入的参考图模型。")
             parsed = _validate_url(self._endpoint, self._client._allow_loopback_http)
             if (not isinstance(self._key, str) or not self._key or len(self._key) > 8192
                     or any(ord(c) < 33 or ord(c) > 126 for c in self._key)):
                 raise _SafeError("请先在AI设置中配置有效的API密钥。")
-            self._timer.start(PROBE_TIMEOUT_MS if self._kind == "probe" else TOTAL_TIMEOUT_MS)
+            timeout = MINIMAX_TIMEOUT_MS if self._provider == "minimax" else TOTAL_TIMEOUT_MS
+            self._timer.start(PROBE_TIMEOUT_MS if self._kind == "probe" else timeout)
             if self._kind == "probe":
-                if parsed.query or not parsed.path.endswith("/images/generations"):
+                suffixes = (("/images/edits", "/images/generations") if self._provider == "minimax"
+                            else ("/images/generations",))
+                suffix = next((ending for ending in suffixes if parsed.path.endswith(ending)), None)
+                if parsed.query or suffix is None:
                     raise _SafeError("该地址不支持无生成检测，鉴权未确认。")
-                path = parsed.path[:-len("/images/generations")] + "/models"
+                path = parsed.path[:-len(suffix)] + "/models"
                 url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
                 self._send(url, "GET", authenticated=True)
             else:
                 parameters = self._parameters
+                provider = self._provider
                 self._parameters = None
-                self._work(lambda event: _prepare_payload(parameters, event), self._prepared)
+                self._work(lambda event: _prepare_provider_payload(provider, parameters, event), self._prepared)
         except _SafeError as exc:
             self._finish(error=str(exc))
 
@@ -360,11 +419,14 @@ class Operation(QObject):
                           QNetworkRequest.Attribute.CookieSaveControlAttribute,
                           QNetworkRequest.Attribute.AuthenticationReuseAttribute):
             request.setAttribute(attribute, QNetworkRequest.LoadControl.Manual)
-        request.setTransferTimeout(IDLE_TIMEOUT_MS)
+        request.setTransferTimeout(MINIMAX_TIMEOUT_MS if authenticated and method == "POST"
+                                   and self._provider == "minimax" else IDLE_TIMEOUT_MS)
         request.setDecompressedSafetyCheckThreshold(1024 * 1024)
         request.setRawHeader(b"Accept-Encoding", b"identity")
         if authenticated:
             request.setRawHeader(b"Authorization", b"Bearer " + self._key.encode("ascii"))
+            if method == "POST" and self._provider == "siliconflow":
+                request.setRawHeader(b"X-Enable-Watermark", b"0")
         self._key = ""
         manager = self._client._manager if authenticated else self._client._download_manager
         self._buffer = bytearray()
@@ -422,7 +484,8 @@ class Operation(QObject):
             self._work(lambda event: _inspect_image(bytes(raw), event), self._decoded)
         else:
             is_probe = self._kind == "probe"
-            self._work(lambda event: _parse_response(raw, is_probe, event), self._decoded)
+            provider = self._provider
+            self._work(lambda event: _parse_response(raw, is_probe, event, provider), self._decoded)
 
     @Slot(object, str)
     def _decoded(self, result, error):
@@ -476,22 +539,22 @@ class ImageClient(QObject):
         super().__init__(parent)
         self._allow_loopback_http = bool(allow_loopback_http)
         self._manager = QNetworkAccessManager(self)
-        # This manager never sees Authorization, cookies or cached auth from Ark.
+        # This manager never sees Authorization, cookies or provider auth caches.
         self._download_manager = QNetworkAccessManager(self)
         self._operations = set()
         self._closed = False
 
     def generate(self, *, endpoint: str, api_key: str, model: str, prompt: str,
-                 images: list[bytes | Path], ratio="original") -> Operation:
+                 images: list[bytes | Path], ratio="original", provider="volcengine") -> Operation:
         # No file IO, decoding, Base64 or JSON on the caller's event thread.
         frozen = tuple(images) if isinstance(images, (list, tuple)) else ()
-        return self._operation("generate", endpoint, api_key, (model, prompt, frozen, ratio))
+        return self._operation("generate", endpoint, api_key, (model, prompt, frozen, ratio), provider)
 
-    def probe(self, *, endpoint: str, api_key: str) -> Operation:
-        return self._operation("probe", endpoint, api_key)
+    def probe(self, *, endpoint: str, api_key: str, provider="volcengine") -> Operation:
+        return self._operation("probe", endpoint, api_key, provider=provider)
 
-    def _operation(self, kind, endpoint, api_key, parameters=None):
-        operation = Operation(self, kind, endpoint, api_key, parameters)
+    def _operation(self, kind, endpoint, api_key, parameters=None, provider="volcengine"):
+        operation = Operation(self, kind, endpoint, api_key, parameters, provider)
         self._operations.add(operation)
         return operation
 

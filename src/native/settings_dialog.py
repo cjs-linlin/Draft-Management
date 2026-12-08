@@ -11,11 +11,13 @@ try:
     from .app_settings import RATIO_CHOICES, SettingsError
     from .ai_config import style_entries
     from .ui_controls import ComboBox, SegmentedChoice
+    from .image_platforms import PROVIDER_CHOICES, default_profiles
     from .ui import Modal, button, HIDDEN_BAR
 except ImportError:
     from app_settings import RATIO_CHOICES, SettingsError
     from ai_config import style_entries
     from ui_controls import ComboBox, SegmentedChoice
+    from image_platforms import PROVIDER_CHOICES, default_profiles
     from ui import Modal, button, HIDDEN_BAR
 
 
@@ -25,6 +27,9 @@ class SettingsDialog(Modal):
         self.owner = owner
         self.store = owner.settings_store
         self.values = deepcopy(self.store.snapshot())
+        self._profiles=deepcopy(self.values.get('profiles',default_profiles()))
+        self._provider_id=self.values.get('selected_provider','volcengine')
+        self._key_drafts={key:None for key,_ in PROVIDER_CHOICES}
         self._alive = True
         self._probe = None
         self._clear_key = False
@@ -197,7 +202,13 @@ class SettingsDialog(Modal):
 
     def _build_ai(self):
         page=self._page()
-        self._label(page,'火山方舟 API Key')
+        heading=QtWidgets.QHBoxLayout()
+        heading.addWidget(QtWidgets.QLabel('API Key',objectName='settingsSection'),1)
+        self.provider_selector=self._combo(PROVIDER_CHOICES,self._provider_id)
+        self.provider_selector.setAccessibleName('API平台')
+        self.provider_selector.setFixedWidth(150)
+        heading.addWidget(self.provider_selector)
+        page.addLayout(heading)
         key_row=QtWidgets.QHBoxLayout()
         key_row.setSpacing(5)
         self.api_key=self._line(placeholder='已保存' if self.store.has_api_key() else '输入 API Key')
@@ -231,6 +242,35 @@ class SettingsDialog(Modal):
         self.probe_status.setStyleSheet('color:#61748e;')
         page.addWidget(self.probe_status)
         page.addStretch()
+        self._load_provider()
+        self.provider_selector.currentIndexChanged.connect(self._change_provider)
+
+    def _stash_provider(self):
+        self._profiles[self._provider_id]={
+            'api_endpoint':self.endpoint.text().strip(),
+            'generation_model':self.model.text().strip(),
+            'refinement_model':self.refinement_model.text().strip(),
+        }
+        self._key_drafts[self._provider_id]=self.api_key.text().strip() or ('' if self._clear_key else None)
+
+    def _load_provider(self):
+        profile=self._profiles[self._provider_id]
+        for control,key in ((self.endpoint,'api_endpoint'),(self.model,'generation_model'),(self.refinement_model,'refinement_model')):
+            control.setText(profile[key]);control.setCursorPosition(0)
+        draft=self._key_drafts[self._provider_id]
+        self._clear_key=draft==''
+        self.api_key.setText(draft or '')
+        self.api_key.setPlaceholderText('保存后清除' if draft=='' else ('已保存' if self.store.has_api_key(self._provider_id) else '输入 API Key'))
+        self.probe_status.clear()
+
+    def _change_provider(self,*_):
+        if self._probe:
+            blocker=QtCore.QSignalBlocker(self.provider_selector)
+            self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
+            return
+        self._stash_provider()
+        self._provider_id=self.provider_selector.currentData()
+        self._load_provider()
 
     def _build_styles(self):
         page=self._page()
@@ -424,13 +464,14 @@ class SettingsDialog(Modal):
         if self._probe:
             return
         try:
-            key='' if self._clear_key else (self.api_key.text().strip() or self.store.get_api_key())
+            key='' if self._clear_key else (self.api_key.text().strip() or self.store.get_api_key(self._provider_id))
             if not key:
                 self.probe_status.setText('请填写 API Key。')
                 return
             self.probe_button.setEnabled(False)
+            self.provider_selector.setEnabled(False)
             self.probe_status.setText('正在检测…')
-            operation=self.owner.image_client.probe(endpoint=self.endpoint.text().strip(),api_key=key)
+            operation=self.owner.image_client.probe(endpoint=self.endpoint.text().strip(),api_key=key,provider=self._provider_id)
             self._probe=operation
             def success(result):
                 if self._alive:
@@ -442,31 +483,32 @@ class SettingsDialog(Modal):
                 self._probe=None
                 if self._alive:
                     self.probe_button.setEnabled(True)
+                    self.provider_selector.setEnabled(True)
             operation.succeeded.connect(success)
             operation.failed.connect(failure)
             operation.finished.connect(finish)
         except Exception:
             self.probe_button.setEnabled(True)
+            self.provider_selector.setEnabled(True)
             self.probe_status.setText('无法检测，请检查配置。')
 
     def save(self):
         self._flush_style()
+        self._stash_provider()
         changes={
             'export_directory':self.export_path.text().strip(),
             'description_include_absolute_paths':self.absolute_paths.isChecked(),
             'description_grouped':self.grouped.isChecked(),
             'always_on_top':self.always_on_top.isChecked(),
             'paste_image_naming':self.naming.currentData(),
-            'api_endpoint':self.endpoint.text().strip(),
-            'generation_model':self.model.text().strip(),
-            'refinement_model':self.refinement_model.text().strip(),
+            'selected_provider':self._provider_id,
+            'profiles':self._profiles,
             'default_ratio':self.ratio.currentData(),
             'default_beautify_save':self.beautify_save.currentData(),
             'styles':self.styles,
         }
-        key=self.api_key.text().strip() or ('' if self._clear_key else None)
         try:
-            self.store.update(changes,api_key=key)
+            self.store.update(changes,api_keys=self._key_drafts)
             self.owner.apply_settings()
         except SettingsError as exc:
             self.show_error(str(exc))
@@ -486,4 +528,5 @@ class SettingsDialog(Modal):
         # Clear transient text without changing the persisted encrypted Key.
         if hasattr(self,'api_key'):
             self.api_key.clear()
+        self._key_drafts.clear()
         super().done(result)

@@ -29,7 +29,7 @@ import xml.etree.ElementTree as ET
 PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_SOURCE = PROJECT / "src/native"
 REQUIRED = ("app.pyw", "ui.py", "storage.py", "migration.py", "legacy_export.js", "windows_integration.py",
-            "app_settings.py", "ai_config.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py")
+            "app_settings.py", "ai_config.py", "image_platforms.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py")
 PROTOCOL_KEY = r"Software\Classes\draftbox-folder"
 
 

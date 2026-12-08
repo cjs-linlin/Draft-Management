@@ -85,11 +85,20 @@ class FakeSettings:
     def snapshot(self):
         return deepcopy(self.values)
 
-    def has_api_key(self):
+    def has_api_key(self,provider=None):
         return self.key_present
 
-    def get_api_key(self):
+    def get_api_key(self,provider=None):
         return 'synthetic-not-a-credential'
+
+    def update(self,changes):
+        from image_platforms import default_profiles
+        profiles=self.values.setdefault('profiles',default_profiles())
+        old=self.values.get('selected_provider','volcengine')
+        profiles[old].update({key:self.values[key] for key in ('api_endpoint','generation_model','refinement_model')})
+        self.values.update(deepcopy(changes))
+        self.values.update(profiles[self.values.get('selected_provider','volcengine')])
+        return self.snapshot()
 
 
 class FakeOperation(QtCore.QObject):
