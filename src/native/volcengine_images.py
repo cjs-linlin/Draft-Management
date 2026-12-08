@@ -187,7 +187,7 @@ def _prepare_payload(parameters, cancelled):
                 raise _SafeError("已取消。")
             blocks.append(base64.b64encode(data[offset:offset + 3 * 256 * 1024]))
         encoded.append("data:" + inspected.mime_type + ";base64," + b"".join(blocks).decode("ascii"))
-    payload = {"model": model, "prompt": prompt, "response_format": "b64_json",
+    payload = {"model": model, "prompt": prompt, "response_format": "b64_json", "watermark": False,
                "size": "adaptive" if model == _SEEDEDIT else _seedream_size(primary.width, primary.height, ratio)}
     if model in _SEEDREAM4:
         payload.update(size=_seedream_size(primary.width, primary.height, ratio),

@@ -217,6 +217,7 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(payload["response_format"], "b64_json")
         self.assertEqual(payload["sequential_image_generation"], "disabled")
         self.assertFalse(payload["stream"])
+        self.assertIs(payload["watermark"], False)
         width, height = map(int, payload["size"].split("x"))
         self.assertAlmostEqual(width / height, 4 / 3, delta=.01)
         self.assertEqual(headers["Authorization"], "Bearer " + KEY)
@@ -229,9 +230,30 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(len(self.server.records), 1)
         payload = json.loads(self.server.records[0][3])
         self.assertEqual(payload["model"], "ep-custom-123")
-        self.assertEqual(set(payload), {"model", "prompt", "image", "size", "response_format"})
+        self.assertEqual(set(payload), {"model", "prompt", "image", "size", "response_format", "watermark"})
         width, height = map(int, payload["size"].split("x"))
         self.assertAlmostEqual(width / height, 9 / 16, delta=.01)
+
+    def test_every_model_and_refinement_body_explicitly_disables_watermark(self):
+        # Inspect actual HTTP bodies emitted by QtNetwork, rather than mocking preparation.
+        models = sorted(api._SEEDREAM4) + ["doubao-seedream-5-5-261028", api._SEEDEDIT,
+                                          "ep-custom-generation", "ep-custom-refinement"]
+        generic = {"model", "prompt", "image", "size", "response_format", "watermark"}
+        for model in models:
+            with self.subTest(model=model):
+                self.server.records = []
+                result, errors, _ = self.wait(self.generate(model=model))
+                self.assertTrue(result)
+                self.assertFalse(errors)
+                self.assertEqual(len(self.server.records), 1)
+                method, path, _headers, body = self.server.records[0]
+                self.assertEqual((method, path), ("POST", "/api/v3/images/generations"))
+                payload = json.loads(body)
+                self.assertIs(payload["watermark"], False)
+                self.assertEqual(payload["model"], model)
+                expected = generic | ({"stream", "sequential_image_generation"}
+                                      if model in api._SEEDREAM4 else set())
+                self.assertEqual(set(payload), expected)
 
     def test_http_failures_and_redirect_never_echo_body_or_follow(self):
         for status in (301, 302, 307, 401, 403, 404, 405, 429, 500):
