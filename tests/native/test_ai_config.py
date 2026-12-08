@@ -95,6 +95,9 @@ class SettingsTests(unittest.TestCase):
         before = self.store.path.read_bytes()
         for changes in ({"api_key": "leak"}, {"api_endpoint": "http://example.invalid"},
                         {"api_endpoint": "https://user:pass@example.invalid"},
+                        {"api_endpoint": "https://@example.invalid"},
+                        {"api_endpoint": "https://a b.invalid"},
+                        {"default_ratio": []},
                         {"default_ratio": "2:1"}, {"always_on_top": "true"},
                         {"style_prompts": {"none": "not empty"}}):
             with self.assertRaises(SettingsError):
@@ -104,6 +107,33 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(SettingsError):
             self.store.update({"always_on_top": True})
         self.assertEqual(self.store.path.read_bytes(), b"external modification")
+
+    def test_dpapi_uses_current_user_ui_forbidden_and_failed_protect_preserves(self):
+        original_protect = app_settings.win32crypt.CryptProtectData
+        with patch.object(app_settings.win32crypt, "CryptProtectData", wraps=original_protect) as protect:
+            self.store.update({}, api_key="synthetic-flags")
+            flags = protect.call_args.args[-1]
+            self.assertEqual(flags & 1, 1)
+            self.assertEqual(flags & 4, 0)  # CRYPTPROTECT_LOCAL_MACHINE must never be set.
+        before = self.store.path.read_bytes()
+        with patch.object(app_settings.win32crypt, "CryptProtectData", side_effect=OSError("synthetic-flags")):
+            with self.assertRaises(SettingsError) as caught:
+                self.store.update({}, api_key="synthetic-replacement")
+        self.assertNotIn("synthetic", str(caught.exception))
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_unknown_version_keeps_file_but_main_preferences_remain_available(self):
+        self.store.update({})
+        value = json.loads(self.store.path.read_text(encoding="utf-8"))
+        value["version"] = 999
+        self.store.path.write_text(json.dumps(value), encoding="utf-8")
+        before = self.store.path.read_bytes()
+        loaded = AppSettings(self.root)
+        self.assertTrue(loaded.load_error)
+        self.assertEqual(loaded.snapshot()["version"], 1)
+        with self.assertRaises(SettingsError):
+            loaded.update({})
+        self.assertEqual(self.store.path.read_bytes(), before)
 
 
 if __name__ == "__main__":

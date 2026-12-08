@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import uuid
+import stat
 from urllib.parse import urlsplit
 
 import win32crypt
@@ -45,6 +46,21 @@ class SettingsError(ValueError):
     """A safe, fixed message suitable for showing in the settings dialog."""
 
 
+def _read_existing(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if (not stat.S_ISREG(info.st_mode) or path.is_symlink()
+            or getattr(info, "st_file_attributes", 0) & 0x400 or info.st_size > _MAX_FILE_BYTES):
+        raise SettingsError("设置文件无法读取，原文件已保留。")
+    with path.open("rb") as stream:
+        data = stream.read(_MAX_FILE_BYTES + 1)
+    if len(data) > _MAX_FILE_BYTES:
+        raise SettingsError("设置文件无法读取，原文件已保留。")
+    return data
+
+
 def _validate(values: dict) -> dict:
     if not isinstance(values, dict) or set(values) != set(_DEFAULTS):
         raise SettingsError("设置字段无效。")
@@ -62,8 +78,10 @@ def _validate(values: dict) -> dict:
             raise SettingsError("设置内容无效。")
     try:
         endpoint = urlsplit(result["api_endpoint"])
-        valid_url = (endpoint.scheme == "https" and endpoint.hostname and not endpoint.username
-                     and not endpoint.password and not endpoint.fragment and endpoint.port != 0)
+        valid_url = (endpoint.scheme == "https" and endpoint.hostname and endpoint.username is None
+                     and endpoint.password is None and not endpoint.fragment and endpoint.port != 0
+                     and not any(c.isspace() for c in result["api_endpoint"])
+                     and "\\" not in result["api_endpoint"])
     except ValueError:
         valid_url = False
     if not valid_url:
@@ -72,7 +90,7 @@ def _validate(values: dict) -> dict:
         raise SettingsError("请填写生成模型。")
     if result["paste_image_naming"] not in ("sequence", "timestamp"):
         raise SettingsError("图片命名方式无效。")
-    if result["default_ratio"] not in dict(RATIO_CHOICES):
+    if not isinstance(result["default_ratio"], str) or result["default_ratio"] not in dict(RATIO_CHOICES):
         raise SettingsError("图片比例无效。")
     if result["default_beautify_save"] not in ("new", "overwrite"):
         raise SettingsError("美化保存方式无效。")
@@ -95,8 +113,8 @@ class AppSettings:
         self._source_bytes = None
         self.load_error = ""
         try:
-            if self.path.exists():
-                raw = self.path.read_bytes()
+            raw = _read_existing(self.path)
+            if raw is not None:
                 if len(raw) > _MAX_FILE_BYTES:
                     raise ValueError
                 value = json.loads(raw)
@@ -184,7 +202,7 @@ class AppSettings:
             encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
             temporary = None
             try:
-                current = self.path.read_bytes() if self.path.exists() else None
+                current = _read_existing(self.path)
                 if current != self._source_bytes:
                     raise SettingsError("设置文件已变化，请重新打开设置。")
                 self.path.parent.mkdir(parents=True, exist_ok=True)
