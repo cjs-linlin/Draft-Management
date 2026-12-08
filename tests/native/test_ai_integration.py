@@ -202,5 +202,27 @@ class AIIntegration(unittest.TestCase):
         self.assertLessEqual(rect.bottom(),dialog.height())
         self.assertTrue(dialog.grab().save(str(EVIDENCE/'ai-integrated-540.png')))
 
+    def test_bound_description_waits_for_sync_job_finish_and_preserves_outputs_on_failure(self):
+        self.window.add_blob(self.original,'fixture.png','image/png')
+        bound=self.root/'bound';bound.mkdir();self.store.bind(bound)
+        APP.clipboard().setText('unchanged-clipboard')
+        self.window.copy_index()
+        settle(lambda:self.window._job is None and self.window.copy_button.isEnabled() and APP.clipboard().text()!='unchanged-clipboard')
+        self.assertIn(str(bound),APP.clipboard().text())
+        output=self.root/'bound-description.md'
+        with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(output),'')):
+            self.window.export_index()
+        settle(lambda:self.window._job is None and output.exists())
+        previous=output.read_bytes()
+        bound.rename(self.root/'offline')
+        APP.clipboard().setText('preserve-offline')
+        self.window.copy_index()
+        settle(lambda:self.window._job is None and self.window.copy_button.isEnabled())
+        self.assertEqual(APP.clipboard().text(),'preserve-offline')
+        with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(output),'')):
+            self.window.export_index()
+        settle(lambda:self.window._job is None)
+        self.assertEqual(output.read_bytes(),previous)
+
 
 if __name__=='__main__':unittest.main()

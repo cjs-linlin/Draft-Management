@@ -1299,8 +1299,15 @@ class NativeWindow(QtWidgets.QMainWindow):
         options={'include_absolute_paths':values['description_include_absolute_paths'],'group_by_category':values['description_grouped']}
         epoch=self._storage_epoch
         def ready():
+            if self._closing:
+                return
             if epoch!=self._storage_epoch or self._maintenance_pending or self._importing:
                 self.copy_button.setEnabled(True)
+                return
+            # QThread.result is delivered before QThread.finished. Its final
+            # callback must not start a new file Job until the sync Job releases.
+            if self._job:
+                QtCore.QTimer.singleShot(10,ready)
                 return
             if self.store.binding and self._synced_revision!=self.store.revision:
                 self.start_sync(ready)
