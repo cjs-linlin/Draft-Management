@@ -58,6 +58,7 @@ class SettingsDialog(Modal):
         layout.setContentsMargins(0,0,0,0)
         layout.setSpacing(12)
         navigation = QtWidgets.QWidget()
+        self.navigation_panel = navigation
         navigation.setFixedWidth(112 if owner.width()<700 else 140)
         nav = QtWidgets.QVBoxLayout(navigation)
         nav.setContentsMargins(0,0,0,0)
@@ -90,6 +91,7 @@ class SettingsDialog(Modal):
         self.select_section(tuple(self.navigation).index(section) if section in self.navigation else 0)
         if getattr(self.store,'load_error',''):
             self.show_error(self.store.load_error)
+        self.owner.installEventFilter(self)
 
     def _page(self):
         canvas = QtWidgets.QWidget(objectName='settingsPage')
@@ -104,8 +106,18 @@ class SettingsDialog(Modal):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.panel.setFixedSize(min(920, max(300, self.width()-48)), max(280, min(600, self.height()-48)))
+        if hasattr(self, 'navigation_panel'):
+            self.navigation_panel.setFixedWidth(112 if self.width()<700 else 140)
         if hasattr(self, 'style_list'):
             self._render_style_list()
+
+    def eventFilter(self, watched, event):
+        kind=event.type()
+        if watched is self.owner and self._alive and kind in (QtCore.QEvent.Type.Resize,QtCore.QEvent.Type.Move):
+            self.setGeometry(QtCore.QRect(self.owner.mapToGlobal(QtCore.QPoint()),self.owner.size()))
+        elif hasattr(self,'style_list') and watched is self.style_list.viewport() and kind==QtCore.QEvent.Type.Resize:
+            self._render_style_list()
+        return super().eventFilter(watched,event)
 
     @staticmethod
     def _field(label, control):
@@ -251,7 +263,7 @@ class SettingsDialog(Modal):
         right=QtWidgets.QVBoxLayout()
         right.setSpacing(5)
         self.style_name=self._line()
-        self.style_name.setMaxLength(200)
+        self.style_name.setMaxLength(max(32767,max((len(v['name']) for v in self.styles),default=0)))
         self.style_name.textEdited.connect(self._rename_selected)
         right.addWidget(self._field('风格名称',self.style_name))
         self._label(right,'提示词模板')
@@ -263,6 +275,7 @@ class SettingsDialog(Modal):
         columns.addLayout(right,2)
         page.addLayout(columns,1)
         self._render_style_list()
+        self.style_list.viewport().installEventFilter(self)
 
     def _rename_selected(self, name):
         current=self.style_list.currentItem()
@@ -466,6 +479,7 @@ class SettingsDialog(Modal):
 
     def done(self,result):
         self._alive=False
+        self.owner.removeEventFilter(self)
         if self._probe:
             self._probe.cancel()
             self._probe=None

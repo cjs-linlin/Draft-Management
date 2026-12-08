@@ -125,7 +125,7 @@ def settings_layout():
     pump()
     d = w._settings_dialog
     assert d is not None and d.isVisible()
-    assert list(d.navigation) == ["storage", "ai", "general"]
+    assert list(d.navigation) == ["storage", "ai", "styles", "general"]
     geometries = {}
     for i, key in enumerate(d.navigation):
         d.navigation[key].click()
@@ -138,14 +138,14 @@ def settings_layout():
         for control in (d.save_button, *d.navigation.values()):
             box = QtCore.QRect(control.mapTo(d, QtCore.QPoint()), control.size())
             assert d.rect().contains(box), (key, control.text(), box.getRect())
-        scroll = d.stack.currentWidget()
-        assert scroll.horizontalScrollBar().maximum() == 0, (key, "horizontal overflow")
-        d.grab().save(str(RUN / f"settings-540-{key}-top.png"))
-        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
-        pump()
+        page = d.stack.currentWidget()
+        assert not page.findChildren(QtWidgets.QScrollArea), (key, "page must fit without scrolling")
+        for control in page.findChildren(QtWidgets.QWidget):
+            if control.isVisible() and not control.isWindow():
+                box = QtCore.QRect(control.mapTo(page, QtCore.QPoint()), control.size())
+                assert page.rect().contains(box), (key, type(control).__name__, box.getRect())
         d.grab().save(str(RUN / f"settings-540-{key}.png"))
-        geometries[key] = {"panel": panel.getRect(), "overlay": d.size().toTuple(),
-                           "scroll_max": scroll.verticalScrollBar().maximum()}
+        geometries[key] = {"panel": panel.getRect(), "overlay": d.size().toTuple(), "scroll_max": 0}
     # Cancel must preserve both independent settings and draft storage.
     original = w.settings_store.snapshot()
     revision = store.revision
@@ -695,7 +695,7 @@ def integrated_layout_and_paste_responsiveness():
             assert d.panel.geometry().left() >= 0
             assert d.panel.geometry().right() < d.width()
             assert d.panel.geometry().bottom() < d.height()
-            assert not d.tools_scroll.horizontalScrollBar().maximum()
+            assert not d.tools.findChildren(QtWidgets.QScrollArea)
             footer_labels = []
             for i in range(d.footer.count()):
                 button = d.footer.itemAt(i).widget()
@@ -713,10 +713,9 @@ def integrated_layout_and_paste_responsiveness():
                 assert d.new_button.isVisible() and d.overwrite_button.isVisible()
                 d.ai_toggle.click()
                 assert d.tools_scroll.isVisible() and not d.stage_panel.isVisible()
-                d.tools_scroll.verticalScrollBar().setValue(d.tools_scroll.verticalScrollBar().maximum())
                 pump()
-                generate_box = QtCore.QRect(d.generate_button.mapTo(d.tools_scroll.viewport(), QtCore.QPoint()), d.generate_button.size())
-                assert d.tools_scroll.viewport().rect().intersects(generate_box)
+                generate_box = QtCore.QRect(d.generate_button.mapTo(d.tools, QtCore.QPoint()), d.generate_button.size())
+                assert d.tools.rect().contains(generate_box)
             geometry[str(width)] = {"panel": d.panel.geometry().getRect(), "footer": footer_labels}
             d.reject()
             pump()

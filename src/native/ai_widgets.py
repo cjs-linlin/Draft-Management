@@ -824,6 +824,10 @@ class AIImageDialog(Modal):
         return menu
 
     def eventFilter(self, watched, event):
+        if (self.session_active and watched is self.parentWidget()
+                and event.type() in (QtCore.QEvent.Type.Resize,QtCore.QEvent.Type.Move)):
+            owner=self.parentWidget()
+            self.setGeometry(QtCore.QRect(owner.mapToGlobal(QtCore.QPoint()),owner.size()))
         if not self.session_active or not isinstance(watched, QtWidgets.QWidget) or not (watched is self or self.isAncestorOf(watched)):
             return super().eventFilter(watched, event)
         kind = event.type()

@@ -90,7 +90,10 @@ class ComboBox(QtWidgets.QComboBox):
         popup.setObjectName('comboPopup')
         popup.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
         popup.setStyleSheet('QFrame#comboPopup {background:white;border:1px solid #d7e0ec;border-radius:8px;}')
-        screen=self.screen() or QtWidgets.QApplication.primaryScreen()
+        # A window spanning two displays retains its original QWidget.screen().
+        # Anchor to the display containing this control, not the owning window.
+        screen=(QtGui.QGuiApplication.screenAt(self.mapToGlobal(self.rect().center()))
+                or self.screen() or QtWidgets.QApplication.primaryScreen())
         if screen is None:
             return
         available=screen.availableGeometry().adjusted(4,4,-4,-4)

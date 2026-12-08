@@ -3,6 +3,9 @@ import os
 os.environ['QT_QPA_PLATFORM']='offscreen'
 from pathlib import Path
 import sys
+import json
+import subprocess
+import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src/native'))
 from PySide6 import QtCore,QtGui,QtWidgets,QtTest
@@ -27,9 +30,11 @@ class CompactLayout(unittest.TestCase):
         dialog.add_style_button.click();settle()
         add=dialog._new_style_dialog
         field=add.findChild(QtWidgets.QLineEdit)
-        field.setText('自定义风格')
+        long_name='自定义风格'*48
+        field.setText(long_name)
         next(b for b in add.findChildren(QtWidgets.QPushButton) if b.text()=='新增').click();settle()
         key=dialog._style_id
+        self.assertEqual(dialog.style_name.text(),long_name)
         self.assertNotIn(key,{v['id'] for v in original['styles']})
         dialog.style_name.setText('品牌摄影')
         dialog.style_editor.setPlainText('干净背景，保留品牌标识')
@@ -149,6 +154,62 @@ class CompactLayout(unittest.TestCase):
         dialog.ratio.showPopup();settle()
         dialog.ratio.view().window().grab().save(str(EVIDENCE/'compact-combo-popup.png'))
         dialog.ratio.hidePopup()
+
+    def test_open_dialogs_follow_owner_resize_and_styles_repage(self):
+        styles=[{'id':f'resize{i}','name':f'风格 {i}','prompt':str(i)} for i in range(30)]
+        self.window.settings_store.update({'styles':styles})
+        dialog=self.window.show_settings('styles');settle()
+        for width,height in [(540,460),(1920,1080),(700,540),(1280,704)]:
+            self.window.resize(width,height);settle()
+            self.assertEqual(dialog.size(),self.window.size())
+            self.assert_contained(dialog,dialog.panel)
+            self.assert_contained(dialog,dialog.save_button)
+            self.assertEqual(dialog.style_list.verticalScrollBar().maximum(),0)
+            for i in range(dialog.style_list.count()):
+                self.assertTrue(dialog.style_list.viewport().rect().contains(dialog.style_list.visualItemRect(dialog.style_list.item(i))))
+        dialog.reject();settle()
+        preview=self.image_dialog();settle()
+        for width,height in [(540,460),(1280,752),(1920,1080)]:
+            self.window.resize(width,height);settle()
+            self.assertEqual(preview.size(),self.window.size())
+            self.assert_contained(preview,preview.panel)
+            self.assert_contained(preview.tools,preview.generate_button)
+
+    def test_loaded_long_style_name_is_never_silently_truncated(self):
+        long_name='风格'*20000
+        self.window.settings_store.update({'styles':[{'id':'long','name':long_name,'prompt':'保留模板'}]})
+        dialog=self.window.show_settings('styles');settle()
+        self.assertEqual(dialog.style_name.text(),long_name)
+        dialog.save();settle()
+        self.assertEqual(AppSettings(self.store.data_dir).snapshot()['styles'][0]['name'],long_name)
+
+    def test_combo_anchors_to_its_display_when_owner_spans_two_screens(self):
+        script='''
+import sys
+sys.path.insert(0,sys.argv[1])
+from PySide6 import QtCore,QtGui,QtWidgets
+from ui_controls import ComboBox,COMBO_STYLE
+app=QtWidgets.QApplication([])
+win=QtWidgets.QWidget();win.setStyleSheet(COMBO_STYLE)
+win.resize(1100,400);win.move(0,100)
+combo=ComboBox(win);combo.setGeometry(900,100,150,32)
+combo.addItems(['A','B','C']);win.show();app.processEvents()
+expected=app.screenAt(combo.mapToGlobal(combo.rect().center()))
+assert expected.name()=='right'
+assert combo.screen().name()=='left', 'must exercise a spanning window'
+combo.showPopup();app.processEvents()
+popup=combo.view().window()
+assert expected.availableGeometry().contains(popup.geometry()),str(popup.geometry())
+assert combo.view().viewport().rect().contains(combo.view().visualRect(combo.model().index(2,0)))
+combo.hidePopup();win.close()
+'''
+        with tempfile.TemporaryDirectory(prefix='draftbox-combo-screens-') as folder:
+            config=Path(folder)/'screens.json'
+            config.write_text(json.dumps({'screens':[{'name':'left','x':0,'y':0,'width':800,'height':800},{'name':'right','x':800,'y':0,'width':800,'height':800}]}),encoding='utf-8')
+            # Qt platform options use ':' delimiters; avoid a Windows drive colon.
+            env=dict(os.environ,QT_QPA_PLATFORM='offscreen:configfile=screens.json')
+            result=subprocess.run([sys.executable,'-X','utf8','-c',script,str(Path(__file__).resolve().parents[2]/'src/native')],cwd=folder,env=env,capture_output=True,text=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def _exercise_combo(self,combo):
         self.assertFalse(combo._arrow.isNull())
