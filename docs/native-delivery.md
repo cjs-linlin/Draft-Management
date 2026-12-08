@@ -41,3 +41,14 @@
 用户不允许接管桌面，因此未执行任务栏真实点击/分组观察、中文输入法、Explorer出现耗时或桌面视频像素/音频听感测试。离屏视频已验证真实解码与控制，不能据此声称桌面视频观感验收。正式原生窗口及真实窗口AppID已通过后台API核验，不能替代实际点击体验。
 
 独立报告：`reviews/native-code-review.md`、`reviews/native-test-report.md`。开发检查与用户实际体验验收分别记录。
+
+
+## 2026-12-08 AI 功能验收与更新安装
+
+- 用户明确验收通过，并授权合并、推送至 https://github.com/cjs-linlin/Draft-Management 与重新安装。feature/volcengine-ai-settings 在本地 main 通过非快进提交 b74b71a 合并，产品树与已验收3381120一致。对应产品919789b的最终UI36项、独立119检查点通过；完整回归140项含139通过及1系统权限跳过。
+- 使用 build/install-native.py --update --no-launch，仅切换原生程序；25个程序/资源逐一与源文件SHA256一致，安装器data_unchanged=true。正式state/binding/revision和素材表在安装及启动后与关闭前只读快照一致，数据库完整性ok。未重新导入或迁移真实草稿。
+- 正式程序目录保持%LOCALAPPDATA%/Programs/DraftBox/native，主数据保持%LOCALAPPDATA%/DraftBoxDesktop/Native。旧程序备份native-backups/20261208T093515Z-update-a422b14f/previous-native；正式数据逐字节校验备份在%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-ai-update-20261208-173514。
+- 原正式版无app-settings.json；沿用同一Windows用户预览版的设置文件到正式目录，密文逐字节一致，未解密或记录API Key；预览草稿/绑定/设置原件仍保留在其独立目录，没有将预览草稿覆盖正式库。
+- 已正常通过本应用IPC关闭两种窗口，并从原桌面快捷方式启动新版。正式PID17796，标题“草稿箱”，窗口类Qt6120QWindowIcon，AppID DraftBox.Native.Desktop；未启动浏览器。原桌面/开始菜单入口有效；关闭阶段发现任务栏lnk已缺失，按同一正式AppID重建本应用lnk并核对属性，未改其他快捷方式；未代做任务栏人工点击/视觉验收。
+- 更新前备份/配置复用已完成，但采集shortcut基线时因任务栏文件缺失报错；安装器本身成功(data_unchanged=true)。后续以已完成的数据备份补做只读签名/程序哈希核验，并恢复缺失的本应用lnk；保留本机output/release-*日志与校验记录，没有回滚或改写草稿。
+- 发布排除真实数据、设置、日志与密钥；待推送历史148个文本/二进制blob检查中仅有本地TLS回环测试fixture的固定私钥命中，非用户凭据，其用途在test_volcengine_images.py的127.0.0.1测试中可查。
