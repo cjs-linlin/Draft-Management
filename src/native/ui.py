@@ -1315,12 +1315,15 @@ class NativeWindow(QtWidgets.QMainWindow):
             revision=self.store.revision
             def produced(result):
                 self.copy_button.setEnabled(True)
-                if epoch!=self._storage_epoch or revision!=self.store.revision:
+                # Export validates its snapshot under Storage's publication
+                # lock. Later edits do not turn that committed export into a
+                # failure. Clipboard publication still needs the UI-side guard.
+                if destination is None and (epoch!=self._storage_epoch or revision!=self.store.revision):
                     self.notify('草稿已变化，请重试。')
                     return False
                 if callback:
                     callback(result)
-            work=(lambda:self.store.export_description(destination,**options)) if destination else (lambda:self.store.description_text(**options))
+            work=(lambda:self.store.export_description(destination,**options,expected_revision=revision,expected_epoch=epoch)) if destination else (lambda:self.store.description_text(**options))
             self.run_file_job(work,message,produced)
         if self.store.binding:
             self.copy_button.setEnabled(False)

@@ -1027,14 +1027,27 @@ class Storage:
                 lines.append("")
         return "\n".join(lines).rstrip() + "\n"
 
-    def export_description(self, path, include_absolute_paths=False, group_by_category=True):
-        # Render completely before replacing any existing output.
+    def export_description(self, path, include_absolute_paths=False, group_by_category=True,
+                           *, expected_revision=None, expected_epoch=None):
+        # Render without the save lock. Publication is the commit point: reject
+        # a changed snapshot before replacing an existing user output.
+        with self._lock:
+            self._check()
+            revision=self._revision if expected_revision is None else expected_revision
+            epoch=self._storage_epoch if expected_epoch is None else expected_epoch
+            binding=deepcopy(self._binding)
         text = self.description_text(include_absolute_paths, group_by_category)
         target = _absolute(path)
         if target.is_relative_to(self.data_dir):
             raise StorageError("说明文档不能覆盖应用主数据")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_bytes(target, text.encode("utf-8"))
+        with self._save_lock:
+            with self._lock:
+                self._check()
+                if (type(revision) is not int or type(epoch) is not int or
+                        revision!=self._revision or epoch!=self._storage_epoch or binding!=self._binding):
+                    raise StorageError('草稿已变化，未覆盖原说明文档')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_bytes(target, text.encode("utf-8"))
         return target
 
     def _history(self):

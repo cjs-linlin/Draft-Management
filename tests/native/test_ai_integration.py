@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -223,6 +224,27 @@ class AIIntegration(unittest.TestCase):
             self.window.export_index()
         settle(lambda:self.window._job is None)
         self.assertEqual(output.read_bytes(),previous)
+
+    def test_description_revision_race_never_replaces_existing_export(self):
+        self.window.add_blob(self.original,'fixture.png','image/png')
+        output=self.root/'preserve-description.md';output.write_text('keep original export',encoding='utf-8')
+        rendered=threading.Event();release=threading.Event()
+        original=self.store.description_text
+        def paused(*args,**kwargs):
+            text=original(*args,**kwargs)
+            rendered.set()
+            self.assertTrue(release.wait(10))
+            return text
+        with patch.object(self.store,'description_text',side_effect=paused):
+            with patch.object(QtWidgets.QFileDialog,'getSaveFileName',return_value=(str(output),'')):
+                self.window.export_index()
+            settle(rendered.is_set)
+            self.window.current_category()['name']='render之后的修改'
+            self.assertTrue(self.window.save_now())
+            release.set()
+            settle(lambda:self.window._job is None)
+        self.assertEqual(output.read_text(encoding='utf-8'),'keep original export')
+        self.assertTrue(self.window.copy_button.isEnabled())
 
 
 if __name__=='__main__':unittest.main()
