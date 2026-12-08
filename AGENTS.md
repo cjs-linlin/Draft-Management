@@ -6,6 +6,8 @@
 
 ## 项目约定
 
+- desktop-ai-001：统一三分区设置与火山方舟图片功能在feature/volcengine-ai-settings开发。main固定c53064d，未获用户验收前不合并、不推送、不关闭/替换现用正式窗口或程序；只使用合成隔离data-dir的功能预览。依据docs/ai-settings-task.md及ai-implementation-contract.md，当前验证见独立审查/测试报告。
+- 新设置为独立app-settings.json，DPAPI Key不得写state/日志/草稿备份或被提交Git。复制说明为Markdown正文，与.md导出共格式规则；旧镜像JSON兼容。备份v2含覆盖history并读旧v1；不得放宽空库import守卫冒充非空恢复，不得以清理名义删除有效/history/pin或未知文件。
 - 2026-12-08正式切换完成：当前入口是`%LOCALAPPDATA%\Programs\DraftBox\native\app.pyw`＋本机官方pythonw.exe，主数据是`%LOCALAPPDATA%\DraftBoxDesktop\Native`。以下旧Chrome入口条款仅用于保护历史数据/回滚基线，不再表示当前运行方式；禁止用旧build/install.ps1覆盖原生入口。
 - 真实迁移/安装/正常重启已验证：2分类、4页面、2文字、7素材，完整state与字节哈希一致。用户确认继续使用原保存目录，已绑定并同步，重启保持。见docs/native-delivery.md；不得重复迁移覆盖原生库或以初始状态替代用户后续编辑。
 - 新增“复制文件夹路径”位于“打开文件夹”右侧，复制当前分类/当前页的绝对目录，不等待全量素材同步；打开行为仍为直接打开目录。

@@ -18,9 +18,11 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 
 try:
     from .storage import Storage
+    from .app_settings import AppSettings
     from . import windows_integration as windows
 except ImportError:
     from storage import Storage
+    from app_settings import AppSettings
     import windows_integration as windows
 
 
@@ -426,6 +428,12 @@ class NativeWindow(QtWidgets.QMainWindow):
     def __init__(self, store: Storage, test_mode=False):
         super().__init__()
         self.store = store
+        self.settings_store = AppSettings(store.data_dir)
+        self._image_client = None
+        self._ai_previews = []
+        self._settings_dialog = None
+        self._maintenance_pending = False
+        self._storage_epoch = getattr(store, 'storage_epoch', 0)
         self.state = deepcopy(store.state)
         self._last_saved_hash = self._state_hash()
         self._synced_revision = -1 if store.binding else store.revision
@@ -466,6 +474,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         self._build()
         self._ready_layout = True
         self.render()
+        self.apply_settings()
         if self.store.binding:
             self.sync_timer.start(750)
 
@@ -526,9 +535,6 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.actions_layout = QtWidgets.QGridLayout(self.actions)
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(7)
-        self.folder_button = button('保存目录', callback=self.folder_settings, glyph='folder')
-        self.folder_button.setMaximumWidth(180)
-        self.folder_button.setMinimumWidth(0)
         self.open_button = button('打开文件夹', callback=self.open_current_folder, glyph='open-folder')
         self.copy_folder_button = button('复制文件夹路径', callback=self.copy_current_folder)
         self.copy_button = button('复制说明文档', 'primary', self.copy_index)
@@ -575,6 +581,9 @@ class NativeWindow(QtWidgets.QMainWindow):
         return next((p for p in category['pages'] if p['id'] == category['activePage']), category['pages'][0])
 
     def notify(self, message, error=False):
+        settings=getattr(self,'_settings_dialog',None)
+        if settings is not None and getattr(settings,'_alive',False):
+            settings.show_status(str(message),error)
         self.toast.setObjectName('errorToast' if error else 'toast')
         self.toast.setText(str(message))
         self.toast.setMaximumWidth(max(240, min(560, self.width()-32)))
@@ -587,7 +596,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.toast_timer.start(4200)
 
     def schedule_save(self):
-        if self._importing:
+        if self._importing or self._maintenance_pending:
             return
         self.save_timer.start(180)
 
@@ -596,7 +605,7 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def save_now(self, additions=None):
         self.save_timer.stop()
-        if self._importing:
+        if self._importing or self._maintenance_pending:
             return False
         try:
             current_hash = self._state_hash()
@@ -615,6 +624,8 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def start_sync(self, callback=None):
         self.sync_timer.stop()
+        if self._maintenance_pending or self._importing:
+            return
         if callback:
             self._after_sync.append(callback)
         if not self.store.binding:
@@ -632,6 +643,9 @@ class NativeWindow(QtWidgets.QMainWindow):
         job.start()
 
     def _sync_success(self, result):
+        if isinstance(result, dict) and result.get('storage_epoch', self._storage_epoch) != self._storage_epoch:
+            self._after_sync.clear()
+            return
         revision = result.get('revision', result.get('synced_revision', self.store.revision)) if isinstance(result, dict) else self.store.revision
         self._synced_revision = revision
         if revision != self.store.revision:
@@ -654,10 +668,19 @@ class NativeWindow(QtWidgets.QMainWindow):
         self._job_kind = None
         if self._importing:
             self.save_timer.stop()
+            current_epoch=getattr(self.store,'storage_epoch',0)
+            if current_epoch!=self._storage_epoch:
+                for preview in list(self._ai_previews):
+                    preview.reject()
             self.state = deepcopy(self.store.state)
             self._last_saved_hash = self._state_hash()
             self.render()
             self._importing = False
+            self._maintenance_pending = False
+            self._storage_epoch = getattr(self.store, 'storage_epoch', 0)
+            self._synced_revision = -1 if self.store.binding else self.store.revision
+            self._after_sync.clear()
+            self._sync_again = bool(self.store.binding)
             self.centralWidget().setEnabled(True)
         if old:
             old.deleteLater()
@@ -892,18 +915,16 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.sidebar.setFixedWidth(122 if width < 620 else 142 if width < 850 else 190)
         vertical_toolbar = width < 1000
         self.toolbar_layout.setDirection(QtWidgets.QBoxLayout.Direction.TopToBottom if vertical_toolbar else QtWidgets.QBoxLayout.Direction.LeftToRight)
-        for control in (self.folder_button, self.open_button, self.copy_folder_button, self.copy_button):
+        for control in (self.open_button, self.copy_folder_button, self.copy_button):
             self.actions_layout.removeWidget(control)
         if width < 850:
-            self.actions_layout.addWidget(self.folder_button, 0, 0)
-            self.actions_layout.addWidget(self.open_button, 0, 1)
-            self.actions_layout.addWidget(self.copy_folder_button, 1, 0)
-            self.actions_layout.addWidget(self.copy_button, 1, 1)
+            self.actions_layout.addWidget(self.open_button, 0, 0)
+            self.actions_layout.addWidget(self.copy_folder_button, 0, 1)
+            self.actions_layout.addWidget(self.copy_button, 1, 0, 1, 2)
         else:
-            self.actions_layout.addWidget(self.folder_button, 0, 0)
-            self.actions_layout.addWidget(self.open_button, 0, 1)
-            self.actions_layout.addWidget(self.copy_folder_button, 0, 2)
-            self.actions_layout.addWidget(self.copy_button, 0, 3)
+            self.actions_layout.addWidget(self.open_button, 0, 0)
+            self.actions_layout.addWidget(self.copy_folder_button, 0, 1)
+            self.actions_layout.addWidget(self.copy_button, 0, 2)
         self.toolbar_layout.activate()
         self.main_layout.activate()
         available = max(240, self.scroll.viewport().width()-40)
@@ -994,6 +1015,12 @@ class NativeWindow(QtWidgets.QMainWindow):
     def paste_media(self, mime=None):
         if isinstance(mime, bool) or mime is None:
             mime = QtWidgets.QApplication.clipboard().mimeData()
+        preview = self.active_ai_preview()
+        if preview:
+            preview.add_reference_mime(mime)
+            return
+        if self._maintenance_pending or self._importing:
+            return
         if mime.hasUrls():
             files = [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
             if files:
@@ -1005,21 +1032,29 @@ class NativeWindow(QtWidgets.QMainWindow):
             stream = QtCore.QBuffer(data)
             stream.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
             if image.save(stream, 'PNG'):
-                self.add_blob(bytes(data), '粘贴图片.png', 'image/png')
+                self.add_blob(bytes(data), '粘贴图片.png', 'image/png', pasted=True)
                 return
         if mime.hasHtml():
             self.add_blob(mime.html().encode('utf-8'), '网页.html', 'text/html')
             return
         self.notify('剪贴板没有可用素材。')
 
-    def add_blob(self, data, name, mime_type):
+    def add_blob(self, data, name, mime_type, pasted=False):
         page = self.current_page()
         kind = 'image' if mime_type.startswith('image/') else 'video' if mime_type.startswith('video/') else 'document'
         label = {'image':'图片', 'video':'视频', 'document':'文档'}[kind]
         number = 1
         while any(m.get('title') == label+' '+str(number) for m in page['media']):
             number += 1
-        model = {'id':uid(), 'name':name, 'title':label+' '+str(number), 'kind':kind, 'type':mime_type, 'ext':asset_extension(name, mime_type), 'size':len(data), 'created':now_ms()}
+        title=label+' '+str(number)
+        if pasted and kind=='image':
+            if self.settings_store.snapshot()['paste_image_naming']=='timestamp':
+                stamp=datetime.now().strftime('%Y%m%d-%H%M%S-%f')[:-3]
+                name='图片-'+stamp+'.png'
+                title='图片 '+stamp
+            else:
+                name='图片-'+str(number)+'.png'
+        model = {'id':uid(), 'name':name, 'title':title, 'kind':kind, 'type':mime_type, 'ext':asset_extension(name, mime_type), 'size':len(data), 'created':now_ms()}
         page['media'].append(model)
         if self.save_now({model['id']:data}):
             self.render_cards()
@@ -1086,6 +1121,8 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.show_modal(dialog)
 
     def preview_media(self, page, model):
+        if model['kind']=='image':
+            return self.preview_image(page,model)
         dialog = Modal(self, model.get('title', model['name']), min(900, self.width()-48))
         path = self.store.asset_path(model['id'])
         if model['kind'] == 'image':
@@ -1137,6 +1174,200 @@ class NativeWindow(QtWidgets.QMainWindow):
         dialog.footer.addWidget(button('打开原文件', 'primary', lambda: self.open_asset(model)))
         self.show_modal(dialog)
 
+    @property
+    def image_client(self):
+        if self._image_client is None:
+            try:
+                from .volcengine_images import ImageClient
+            except ImportError:
+                from volcengine_images import ImageClient
+            self._image_client=ImageClient(self,allow_loopback_http=self.test_mode)
+        return self._image_client
+
+    def active_ai_preview(self):
+        return next((dialog for dialog in reversed(self._ai_previews) if dialog.session_active),None)
+
+    def preview_image(self,page,model):
+        if self._importing or self._maintenance_pending or (self._job and self._job_kind!='sync'):
+            return self.notify('请稍候。')
+        if not self.save_now():
+            return
+        try:
+            from .ai_widgets import AIImageDialog
+        except ImportError:
+            from ai_widgets import AIImageDialog
+        lease=None
+        try:
+            category=next(c for c in self.state['categories'] if any(p['id']==page['id'] for p in c['pages']))
+            target=self.store.capture_target(category['id'],page['id'],model['id'])
+            lease=self.store.pin_asset(model['id'])
+            # Bounded reads avoid loading arbitrary multi-gigabyte files as an image.
+            with lease.path.open('rb') as source:
+                raw=source.read(64*1024*1024+1)
+            if len(raw)>64*1024*1024:
+                raise ValueError('图片过大，请使用“打开原文件”。')
+            dialog=AIImageDialog(self,target,raw,self.settings_store,self.image_client)
+        except Exception as exc:
+            if lease:
+                lease.release()
+            self.notify('无法预览图片：'+str(exc),True)
+            return
+        self._ai_previews.append(dialog)
+        def closed(_):
+            lease.release()
+            if dialog in self._ai_previews:
+                self._ai_previews.remove(dialog)
+        dialog.finished.connect(closed)
+        dialog.settings_requested.connect(self.show_settings)
+        def commit(action,image,captured):
+            if not dialog.session_active:
+                return
+            if self._maintenance_pending or self._importing or (self._job and self._job_kind!='sync'):
+                return dialog.save_failed('正在处理文件，请稍候。')
+            if not self.save_now():
+                return dialog.save_failed('保存失败，原图已保留。')
+            try:
+                result=self.store.apply_generated(captured,image.data,
+                    {'mime_type':image.mime_type,'extension':image.extension,'width':image.width,'height':image.height},action)
+                self.state=deepcopy(result['state'])
+                self._last_saved_hash=self._state_hash()
+                self._storage_epoch=getattr(self.store,'storage_epoch',self._storage_epoch)
+                self.render()
+                if self.store.binding:
+                    self.sync_timer.start(700)
+                dialog.commit_succeeded()
+            except Exception as exc:
+                dialog.save_failed('未保存：'+str(exc))
+        dialog.save_requested.connect(commit)
+        def replace():
+            files,_=QtWidgets.QFileDialog.getOpenFileNames(dialog,'替换素材','','所有文件 (*)')
+            if not files or self._maintenance_pending or self._importing:
+                return
+            chosen=Path(files[0])
+            kind_type=mimetypes.guess_type(str(chosen))[0] or 'application/octet-stream'
+            current=next((m for c in self.state['categories'] for p in c['pages'] for m in p['media'] if m['id']==model['id']),None)
+            if current is None:
+                return dialog.save_failed('原图片已删除。')
+            original=deepcopy(current)
+            current.update(name=chosen.name,ext=asset_extension(chosen.name,kind_type),type=kind_type,size=chosen.stat().st_size,
+                           kind='image' if kind_type.startswith('image/') else 'video' if kind_type.startswith('video/') else 'document')
+            if self.save_now({current['id']:chosen}):
+                dialog.accept()
+                self.render_cards()
+            else:
+                current.clear();current.update(original)
+        def remove_source():
+            if self._maintenance_pending or self._importing:
+                return dialog.save_failed('正在处理文件，请稍候。')
+            for category in self.state['categories']:
+                for current_page in category['pages']:
+                    if current_page['id']==target['page_id']:
+                        current=next((item for item in current_page['media'] if item['id']==target['media_id']),None)
+                        if current is not None:
+                            return self.delete_media(current_page,current)
+            dialog.save_failed('原图片已删除。')
+        dialog.footer.insertWidget(0,button('删除',callback=remove_source))
+        dialog.footer.addWidget(button('替换文件',callback=replace))
+        dialog.footer.addWidget(button('打开原文件',callback=lambda:self.open_asset(model)))
+        return self.show_modal(dialog)
+
+    def apply_settings(self):
+        values=self.settings_store.snapshot()
+        desired=values['always_on_top']
+        current=bool(self.windowFlags() & QtCore.Qt.WindowType.WindowStaysOnTopHint)
+        if current!=desired:
+            visible=self.isVisible()
+            self.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint,desired)
+            if visible:
+                if not self.test_mode:
+                    windows.configure_window(int(self.winId()),HERE/'app.pyw',self.store.data_dir,HERE/'app.ico')
+                self.show()
+        for preview in list(self._ai_previews):
+            if preview.session_active:
+                preview.reload_settings()
+
+    def export_default(self,name):
+        directory=self.settings_store.snapshot()['export_directory']
+        return str(Path(directory)/name) if directory else name
+
+    def _with_description(self,callback=None,message=None,destination=None):
+        if self._maintenance_pending or self._importing or (self._job and self._job_kind!='sync'):
+            return self.notify('请稍候。')
+        if not self.save_now():
+            return
+        values=self.settings_store.snapshot()
+        options={'include_absolute_paths':values['description_include_absolute_paths'],'group_by_category':values['description_grouped']}
+        epoch=self._storage_epoch
+        def ready():
+            if epoch!=self._storage_epoch or self._maintenance_pending or self._importing:
+                self.copy_button.setEnabled(True)
+                return
+            if self.store.binding and self._synced_revision!=self.store.revision:
+                self.start_sync(ready)
+                return
+            revision=self.store.revision
+            def produced(result):
+                self.copy_button.setEnabled(True)
+                if epoch!=self._storage_epoch or revision!=self.store.revision:
+                    self.notify('草稿已变化，请重试。')
+                    return False
+                if callback:
+                    callback(result)
+            work=(lambda:self.store.export_description(destination,**options)) if destination else (lambda:self.store.description_text(**options))
+            self.run_file_job(work,message,produced)
+        if self.store.binding:
+            self.copy_button.setEnabled(False)
+            self.start_sync(ready)
+        else:
+            ready()
+
+    def restore_backup(self):
+        if self._maintenance_pending or self._importing:
+            return self.notify('请稍候。')
+        filename,_=QtWidgets.QFileDialog.getOpenFileName(self,'导入恢复备份',self.settings_store.snapshot()['export_directory'],'ZIP 文件 (*.zip)')
+        if not filename:
+            return
+        def restore():
+            self._begin_maintenance(lambda revision:self.store.restore_backup(Path(filename),expected_revision=revision),'已恢复备份。')
+        return self.confirm('恢复这个备份？','将替换当前草稿并更新当前保存目录。恢复前会自动备份。',restore,'恢复备份')
+
+    def cleanup_storage(self):
+        if self._job or self._maintenance_pending or self._importing or any(p.busy for p in self._ai_previews):
+            return self.notify('请先结束当前任务。')
+        if not self.save_now():
+            return
+        def proposed(plan):
+            count=plan.get('count',0)
+            if not count:
+                return self.notify('没有可清理的文件。')
+            size=plan.get('bytes',0)/1024/1024
+            def clean():
+                self._begin_maintenance(lambda revision:self.store.cleanup_orphans(expected_revision=plan['revision']),'清理完成。')
+            self.confirm('清理这些文件？',f'将清理 {count} 个孤儿文件或缓存，约 {size:.1f} MB。有效素材和备份保留。',clean,'清理')
+        self.run_file_job(self.store.cleanup_preview,'已完成空间检查。',proposed)
+
+    def _begin_maintenance(self,work,message):
+        if self._maintenance_pending or self._importing or (self._job and self._job_kind!='sync'):
+            return self.notify('请稍候。')
+        if any(p.busy for p in self._ai_previews):
+            return self.notify('请先结束图片生成。')
+        if not self.save_now():
+            return
+        self._maintenance_pending=True
+        self.save_timer.stop()
+        self.sync_timer.stop()
+        self._after_sync.clear()
+        self._sync_again=False
+        self.centralWidget().setEnabled(False)
+        def begin():
+            if self._job:
+                QtCore.QTimer.singleShot(25,begin)
+                return
+            self._importing=True
+            revision=self.store.revision
+            self.run_file_job(lambda:work(revision),message)
+        begin()
+
     def _video_preview(self, dialog, path):
         stage = QVideoWidget()
         stage.setMinimumSize(250, min(400, self.height()-270))
@@ -1179,65 +1410,61 @@ class NativeWindow(QtWidgets.QMainWindow):
             self.notify('无法打开文件：'+str(exc), True)
 
     def update_binding(self):
-        binding = self.store.binding
-        name = Path(binding['path']).name if binding else '保存目录'
-        metrics = self.folder_button.fontMetrics()
-        self.folder_button.setText(metrics.elidedText(name, QtCore.Qt.TextElideMode.ElideRight, 130))
-        self.folder_button.setToolTip(binding['path'] if binding else '保存目录')
+        dialog=self._settings_dialog
+        if dialog is not None and getattr(dialog,'_alive',False):
+            dialog.refresh_binding()
 
     def folder_settings(self):
-        dialog = Modal(self, '保存目录', 520)
-        pending = {'path':self.store.binding['path'] if self.store.binding else None}
-        row = QtWidgets.QHBoxLayout()
-        name = QtWidgets.QLabel(Path(pending['path']).name if pending['path'] else '尚未设置')
-        name.setWordWrap(True)
-        row.addWidget(name, 1)
-        def choose():
-            path = QtWidgets.QFileDialog.getExistingDirectory(self, '选择保存目录', pending['path'] or '')
-            if path:
-                pending['path'] = path
-                name.setText(Path(path).name)
-                name.setToolTip(path)
-        row.addWidget(button('更换目录' if pending['path'] else '选择目录', callback=choose))
-        dialog.content.addLayout(row)
-        def bind():
-            if not pending['path']:
-                return self.notify('请先选择目录。')
-            def apply_binding(expected):
-                try:
-                    self.store.bind(Path(pending['path']), expected_root_id=expected)
-                    self._synced_revision = -1
-                    self.update_binding()
-                    dialog.accept()
-                    self.start_sync()
-                except Exception as exc:
-                    self.notify('无法绑定目录：'+str(exc), True)
+        return self.show_settings('storage')
+
+    def set_storage_directory(self,path,done=None):
+        if self._job or self._maintenance_pending or self._importing:
+            return self.notify('请稍候。')
+        if not self.save_now():
+            return
+        path=Path(path)
+        def bind(expected):
+            if self._job or self._maintenance_pending:
+                return self.notify('请稍候。')
             try:
-                current = self.store.binding
-                same = current and Path(current['path']).resolve() == Path(pending['path']).resolve()
-                manifest_path = Path(pending['path'])/'草稿箱文件'/'草稿箱目录.json'
-                if not same and manifest_path.is_file() and self.store.revision > 0:
-                    if manifest_path.stat().st_size > 64*1024*1024:
-                        raise ValueError('目录清单过大')
-                    manifest = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
-                    root_id = manifest.get('rootId')
-                    if manifest.get('format') != 'draftbox-files-v1' or not isinstance(root_id,str) or not re.fullmatch(r'[a-zA-Z0-9-]{8,80}',root_id):
-                        raise ValueError('目录清单无效')
-                    self.confirm('使用这个保存目录？', '目录中已有草稿，将使用当前草稿箱内容更新。', lambda:apply_binding(root_id), '使用此目录')
-                else:
-                    apply_binding(current.get('rootId') if same else None)
+                self.store.bind(path,expected_root_id=expected)
+                self._synced_revision=-1
+                self.update_binding()
+                if done:
+                    done()
+                self.start_sync()
             except Exception as exc:
-                self.notify('无法绑定目录：'+str(exc), True)
-        def unlink():
+                self.notify('无法绑定目录：'+str(exc),True)
+        try:
+            current=self.store.binding
+            same=current and Path(current['path']).resolve()==path.resolve()
+            manifest_path=path/'草稿箱文件'/'草稿箱目录.json'
+            if not same and manifest_path.is_file() and self.store.revision>0:
+                if manifest_path.stat().st_size>64*1024*1024:
+                    raise ValueError('目录清单过大')
+                manifest=json.loads(manifest_path.read_text(encoding='utf-8-sig'))
+                root_id=manifest.get('rootId')
+                if manifest.get('format')!='draftbox-files-v1' or not isinstance(root_id,str) or not re.fullmatch(r'[a-zA-Z0-9-]{8,80}',root_id):
+                    raise ValueError('目录清单无效')
+                self.confirm('使用这个保存目录？','目录中已有草稿，将使用当前草稿箱内容更新。',lambda:bind(root_id),'使用此目录')
+            else:
+                bind(current.get('rootId') if same else None)
+        except Exception as exc:
+            self.notify('无法绑定目录：'+str(exc),True)
+
+    def clear_storage_directory(self,done=None):
+        if self._job or self._maintenance_pending or self._importing:
+            return self.notify('请稍候。')
+        try:
             self.store.unbind()
             self.update_binding()
-            dialog.accept()
+            self._synced_revision=self.store.revision
+            self._after_sync.clear()
+            if done:
+                done()
             self.notify('已解除绑定，目录文件保留。')
-        if self.store.binding:
-            dialog.footer.insertWidget(0, button('解除绑定', callback=unlink))
-        dialog.footer.addWidget(button('取消', callback=dialog.reject))
-        dialog.footer.addWidget(button('保存', 'primary', bind))
-        self.show_modal(dialog)
+        except Exception as exc:
+            self.notify('无法解除绑定：'+str(exc),True)
 
     def open_current_folder(self):
         if not self.store.binding:
@@ -1254,16 +1481,9 @@ class NativeWindow(QtWidgets.QMainWindow):
             self.notify('无法打开文件夹：'+str(exc), True)
 
     def copy_index(self):
-        if not self.store.binding:
-            return self.folder_settings()
-        if not self.save_now():
-            return
-        self.copy_button.setEnabled(False)
-        def copy():
-            self.copy_button.setEnabled(True)
-            QtWidgets.QApplication.clipboard().setText(str(self.store.index_path()))
-            self.notify('已复制说明文档路径。')
-        self.start_sync(copy)
+        def copy(text):
+            QtWidgets.QApplication.clipboard().setText(text)
+        self._with_description(copy,'已复制说明文档。')
 
     def copy_current_folder(self):
         if not self.store.binding:
@@ -1278,26 +1498,41 @@ class NativeWindow(QtWidgets.QMainWindow):
         except Exception as exc:
             self.notify('无法复制路径：'+str(exc), True)
 
-    def show_settings(self):
-        menu = QtWidgets.QMenu(self)
-        for title, callback in [('保存目录', self.folder_settings), ('导出备份', self.export_backup), ('导出说明文档', self.export_index)]:
-            menu.addAction(title).triggered.connect(callback)
-        menu.popup(self.settings_button.mapToGlobal(QtCore.QPoint(0, -menu.sizeHint().height())))
+    def show_settings(self,section='storage'):
+        if not isinstance(section,str):
+            section='storage'
+        if self._settings_dialog is not None and getattr(self._settings_dialog,'_alive',False):
+            dialog=self._settings_dialog
+            if section in dialog.navigation:
+                dialog.select_section(tuple(dialog.navigation).index(section))
+            dialog.raise_()
+            return dialog
+        try:
+            from .settings_dialog import SettingsDialog
+        except ImportError:
+            from settings_dialog import SettingsDialog
+        dialog=SettingsDialog(self,section)
+        self._settings_dialog=dialog
+        def closed(_):
+            if self._settings_dialog is dialog:
+                self._settings_dialog=None
+        dialog.finished.connect(closed)
+        return self.show_modal(dialog)
 
     def export_backup(self):
+        if self._maintenance_pending or self._importing:
+            return self.notify('请稍候。')
         if not self.save_now():
             return
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, '导出备份', '草稿箱-'+datetime.now().strftime('%Y-%m-%d')+'.zip', 'ZIP 文件 (*.zip)')
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, '导出备份', self.export_default('草稿箱-'+datetime.now().strftime('%Y-%m-%d')+'.zip'), 'ZIP 文件 (*.zip)')
         if not filename:
             return
         self.run_file_job(lambda: self.store.export_backup(Path(filename)), '已导出备份。')
 
     def export_index(self):
-        if not self.save_now():
-            return
-        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, '导出说明文档', '目录说明.json', 'JSON 文件 (*.json)')
+        filename, _ = QtWidgets.QFileDialog.getSaveFileName(self, '导出说明文档', self.export_default('草稿箱说明.md'), 'Markdown 文件 (*.md)')
         if filename:
-            self.run_file_job(lambda: self.store.export_index(Path(filename)), '已导出说明文档。')
+            self._with_description(message='已导出说明文档。',destination=Path(filename))
 
     def import_package(self):
         if self._job or self._importing:
@@ -1323,11 +1558,14 @@ class NativeWindow(QtWidgets.QMainWindow):
         job = Job(work)
         self._job = job
         def completed(result):
-            if done:
-                done(result)
-            self.notify(message)
+            accepted=done(result) if done else None
+            if message and accepted is not False:
+                self.notify(message)
         job.result.connect(completed)
-        job.failure.connect(lambda reason: self.notify('操作失败：'+reason, True))
+        def failed(reason):
+            self.copy_button.setEnabled(True)
+            self.notify('操作失败：'+reason,True)
+        job.failure.connect(failed)
         job.finished.connect(self._job_finished)
         self.notify('正在处理…')
         job.start()
@@ -1335,6 +1573,10 @@ class NativeWindow(QtWidgets.QMainWindow):
     def closeEvent(self, event):
         self._closing = True
         self.sync_timer.stop()
+        if self._maintenance_pending:
+            event.ignore()
+            self.notify('正在处理文件…')
+            return
         if self._importing:
             event.ignore()
             self.notify('正在导入…')
@@ -1356,4 +1598,6 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.thumbnails.stop()
         for dialog in list(self._dialogs):
             dialog.reject()
+        if self._image_client is not None:
+            self._image_client.shutdown()
         event.accept()

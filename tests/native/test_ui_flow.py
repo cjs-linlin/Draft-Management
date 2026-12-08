@@ -79,7 +79,7 @@ class NativeUIFlow(unittest.TestCase):
                 self.assertLessEqual(max(c.width() for c in cards)-min(c.width() for c in cards),1)
             for card in cards:
                 self.assertLessEqual(card.x()+card.width(),self.window.canvas.width())
-            for control in (self.window.folder_button,self.window.open_button,self.window.copy_folder_button,self.window.copy_button):
+            for control in (self.window.open_button,self.window.copy_folder_button,self.window.copy_button):
                 rect=control.rect()
                 right=control.mapTo(self.window,rect.bottomRight()).x()
                 self.assertLess(right,self.window.width())
