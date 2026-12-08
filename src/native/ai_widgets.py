@@ -455,7 +455,7 @@ class AIImageDialog(Modal):
         self.provider_selector=ComboBox()
         for key,label in PROVIDER_CHOICES:self.provider_selector.addItem(label,key)
         self.provider_selector.setAccessibleName('出图平台')
-        self.provider_selector.setMaximumWidth(112)
+        self.provider_selector.setFixedWidth(130)
         bottom.addWidget(self.provider_selector)
         self.settings_button = button('设置','minor',lambda:self.settings_requested.emit('ai'))
         bottom.addWidget(self.settings_button)

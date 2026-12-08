@@ -42,6 +42,10 @@ class MultiProviderUI(unittest.TestCase):
 
     def select(self,combo,key):
         combo.setCurrentIndex(combo.findData(key));settle()
+        option=QtWidgets.QStyleOptionComboBox();combo.initStyleOption(option)
+        field=combo.style().subControlRect(QtWidgets.QStyle.ComplexControl.CC_ComboBox,option,
+                                          QtWidgets.QStyle.SubControl.SC_ComboBoxEditField,combo)
+        self.assertGreaterEqual(field.width(),combo.fontMetrics().horizontalAdvance(combo.currentText()))
 
     def type_key(self,dialog,value):
         dialog.api_key.setFocus();dialog.api_key.selectAll()

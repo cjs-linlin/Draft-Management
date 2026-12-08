@@ -206,7 +206,7 @@ class SettingsDialog(Modal):
         heading.addWidget(QtWidgets.QLabel('API Key',objectName='settingsSection'),1)
         self.provider_selector=self._combo(PROVIDER_CHOICES,self._provider_id)
         self.provider_selector.setAccessibleName('API平台')
-        self.provider_selector.setMaximumWidth(160)
+        self.provider_selector.setFixedWidth(150)
         heading.addWidget(self.provider_selector)
         page.addLayout(heading)
         key_row=QtWidgets.QHBoxLayout()
