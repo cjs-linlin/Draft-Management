@@ -1096,7 +1096,7 @@ def ui_loopback_and_storage():
         d.prompt.setPlainText("新参考图")
         d.generate()
         assert pump(lambda: not d.busy and d._candidate is not None, 5), d.status.text()
-        assert d.add_button.isVisible() and not d.overwrite_button.isVisible()
+        assert d.add_button.isVisible() and d.overwrite_button.isVisible()
         before = store.revision
         d.add_button.click()
         assert store.revision == before + 1 and d._candidate_saved

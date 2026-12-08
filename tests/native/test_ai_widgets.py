@@ -240,24 +240,26 @@ class ImageWidgetsTest(unittest.TestCase):
         self.dialog._request_save('new')
         self.assertEqual(len(saves), 2)
 
-    def test_reference_result_only_add_and_saved_default_is_not_automatic(self):
+    def test_both_modes_offer_overwrite_and_add_without_automatic_save(self):
         self.settings.values.update(default_beautify_save='overwrite', refinement_model='custom-refine')
         self.dialog.reload_settings()
         self.assertEqual(self.dialog.model.currentText(), 'custom-refine')
         saves = []
         self.dialog.save_requested.connect(lambda *args: saves.append(args))
         self.complete()
-        self.assertEqual(self.dialog.overwrite_button.objectName(), 'primary')
+        self.assertNotEqual(self.dialog.overwrite_button.objectName(), 'primary')
+        self.assertEqual(self.dialog.add_button.objectName(), 'primary')
         self.assertEqual(saves, [])
         self.click(self.dialog.mode_buttons['reference'])
         self.assertEqual(self.dialog.model.currentText(), self.settings.values['generation_model'])
         self.complete()
         self.assertTrue(self.dialog.add_button.isVisible())
-        self.assertFalse(self.dialog.overwrite_button.isVisible())
-        self.dialog._request_save('overwrite')
-        self.assertEqual(saves, [])
+        self.assertTrue(self.dialog.overwrite_button.isVisible())
+        self.click(self.dialog.overwrite_button)
+        self.assertEqual(saves[0][0], 'overwrite')
+        self.dialog.save_failed('合成失败，可另存')
         self.click(self.dialog.add_button)
-        self.assertEqual(saves[0][0], 'new')
+        self.assertEqual(saves[1][0], 'new')
 
     def test_missing_key_and_failed_generation_preserve_input_and_original(self):
         requested = []
@@ -563,6 +565,62 @@ class ImageWidgetsTest(unittest.TestCase):
             self.assertTrue(self.dialog.stage_panel.isVisible())
             self.assertTrue(self.dialog.new_button.isVisible())
             self.assertTrue(self.dialog.grab().save(str(EVIDENCE / f'ai-image-result-{width}.png')))
+
+    def test_four_equal_reference_tiles_and_full_page_add_hover_delete(self):
+        def check_tiles():
+            settle()
+            tiles=self.dialog.reference_tiles
+            self.assertLessEqual(len(tiles),4)
+            self.assertLessEqual(max(w.width() for w in tiles)-min(w.width() for w in tiles),1)
+            self.assertEqual(len({w.height() for w in tiles}),1)
+            self.assertEqual([w.text() for w in tiles[0].findChildren(QtWidgets.QLabel)],['主'])
+            for widget in tiles:
+                self.assertTrue(self.dialog.refs_canvas.rect().contains(widget.geometry()))
+        check_tiles()
+        self.assertEqual(len(self.dialog.reference_tiles),2)
+        for count in range(1,4):
+            self.dialog.add_reference_mime(image_mime(image_bytes('#%06x'%(count*130))))
+            self.wait_references();check_tiles()
+            self.assertEqual(len(self.dialog.reference_tiles),min(count+2,4))
+            self.assertEqual(self.dialog.choose_references_button.isVisible(),count<3)
+        next_page=self.dialog.reference_tiles[0].page_controls[1]
+        self.click(next_page)
+        check_tiles()
+        self.assertTrue(self.dialog.choose_references_button.isVisible())
+        path=Path(self.temp.name)/'fourth-reference.png';path.write_bytes(image_bytes('#ccbbaa'))
+        with patch.object(QtWidgets.QFileDialog,'getOpenFileNames',return_value=([str(path)],'')):
+            self.click(self.dialog.choose_references_button)
+        self.wait_references();check_tiles()
+        self.assertEqual(len(self.dialog.references),4)
+        cell=self.dialog.reference_tiles[1]
+        self.assertIs(cell.reference,self.dialog.references[3])
+        APP.sendEvent(cell,QtCore.QEvent(QtCore.QEvent.Type.Enter));settle()
+        self.assertTrue(cell.remove_button.isVisible())
+        self.click(cell.remove_button);check_tiles()
+        self.assertEqual(len(self.dialog.references),3)
+        self.assertTrue(self.dialog.choose_references_button.isVisible())
+
+    def test_model_idle_elides_right_and_tooltip_request_keep_complete_id(self):
+        full='doubao-seedream-5-0-flash-260915-custom-model-for-layout-verification'
+        edit=self.dialog.model.lineEdit()
+        edit.setFocus();edit.selectAll()
+        QtTest.QTest.keyClicks(edit,full)
+        self.dialog.prompt.setFocus();settle()
+        self.assertFalse(edit.hasFocus())
+        self.assertEqual(edit.cursorPosition(),0)
+        self.assertEqual(self.dialog.model.currentText(),full)
+        self.assertEqual(self.dialog.model.toolTip(),full)
+        self.assertEqual(edit.toolTip(),full)
+        for width,height in [(1280,752),(1000,640),(540,460)]:
+            self.dialog.resize(width,height);settle()
+            displayed=edit.display_text()
+            self.assertTrue(displayed.startswith('doubao-'),displayed)
+            self.assertTrue(displayed.endswith(('…','...')),displayed)
+            self.assertLess(len(displayed),len(full))
+            self.assertEqual(edit.text(),full)
+            self.assertTrue(self.dialog.grab().save(str(EVIDENCE/f'ai-polish-model-{width}.png')))
+        self.click(self.dialog.generate_button)
+        self.assertEqual(self.client.requests[-1]['model'],full)
 
 
 if __name__ == '__main__':

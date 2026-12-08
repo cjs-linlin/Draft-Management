@@ -71,48 +71,79 @@ class _Reference:
 
 
 class _ReferenceCell(QtWidgets.QWidget):
-    def __init__(self, reference, remove, height, busy):
+    """One equally sized reference tile; overlays do not consume row space."""
+    def __init__(self, pixmap, reference=None, remove=None, busy=False):
         super().__init__()
-        self.setFixedSize(44,height)
-        thumb=QtWidgets.QLabel(self)
-        thumb.setGeometry(0,0,44,height)
-        thumb.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        thumb.setPixmap(QtGui.QPixmap.fromImage(reference.thumbnail).scaled(44,height,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
-        self.remove_button=button(name='aiRemove',glyph='close')
-        self.remove_button.setParent(self)
-        self.remove_button.setGeometry(27,0,17,17)
-        self.remove_button.setAccessibleName('移除参考图')
-        self.remove_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-        self.remove_button.setEnabled(not busy)
-        self.remove_button.clicked.connect(lambda:remove(reference))
-        self.remove_button.hide()
+        self.setMinimumSize(0,0)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
+        self.pixmap=pixmap
+        self.reference=reference
+        self.page_controls=[]
+        self.remove_button=None
+        self._busy=busy
+        self._remove=lambda:remove(reference) if remove else None
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
-        self.setAccessibleName('额外参考图，按 Delete 移除')
-        self._remove = lambda: remove(reference)
-        self._busy = busy
+        if reference is None:
+            self.badge=QtWidgets.QLabel('主',self,objectName='mainReferenceBadge')
+            self.badge.setStyleSheet('background:#e6eefc;color:#28588d;border-radius:4px;font-size:10px;')
+            self.badge.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+            self.badge.setGeometry(4,4,20,18)
+            self.setAccessibleName('主参考图')
+        else:
+            self.remove_button=button('×','aiRemove',self._remove)
+            self.remove_button.setParent(self)
+            self.remove_button.setFixedSize(18,18)
+            self.remove_button.setAccessibleName('移除参考图')
+            self.remove_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+            self.remove_button.setEnabled(not busy)
+            self.remove_button.hide()
+            self.setAccessibleName('额外参考图，按 Delete 移除')
+
+    def paintEvent(self,event):
+        painter=QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        rect=QtCore.QRectF(self.rect()).adjusted(.5,.5,-.5,-.5)
+        clip=QtGui.QPainterPath()
+        clip.addRoundedRect(rect,8,8)
+        painter.fillPath(clip,QtGui.QColor('#edf2f8'))
+        painter.save()
+        painter.setClipPath(clip)
+        size=self.pixmap.size().scaled(self.size(),QtCore.Qt.AspectRatioMode.KeepAspectRatio)
+        target=QtCore.QRect(QtCore.QPoint((self.width()-size.width())//2,(self.height()-size.height())//2),size)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawPixmap(target,self.pixmap)
+        painter.restore()
+        painter.setPen(QtGui.QColor('#d8e0eb'))
+        painter.drawPath(clip)
+
+    def resizeEvent(self,event):
+        super().resizeEvent(event)
+        if self.remove_button:
+            self.remove_button.move(self.width()-22,4)
+        for index,control in enumerate(self.page_controls):
+            control.setGeometry(3 if index==0 else self.width()-21,self.height()-21,18,18)
 
     def keyPressEvent(self,event):
-        if event.key() in (QtCore.Qt.Key.Key_Delete,QtCore.Qt.Key.Key_Backspace) and not self._busy:
+        if self.reference is not None and event.key() in (QtCore.Qt.Key.Key_Delete,QtCore.Qt.Key.Key_Backspace) and not self._busy:
             self._remove()
             event.accept()
         else:
             super().keyPressEvent(event)
 
     def enterEvent(self,event):
-        self.remove_button.show()
+        if self.remove_button:self.remove_button.show()
         super().enterEvent(event)
 
     def leaveEvent(self,event):
-        if not self.hasFocus():
-            self.remove_button.hide()
+        if self.remove_button and not self.hasFocus():self.remove_button.hide()
         super().leaveEvent(event)
 
     def focusInEvent(self,event):
-        self.remove_button.show()
+        if self.remove_button:self.remove_button.show()
         super().focusInEvent(event)
 
     def focusOutEvent(self,event):
-        self.remove_button.hide()
+        if self.remove_button:self.remove_button.hide()
         super().focusOutEvent(event)
 
 
@@ -219,6 +250,34 @@ class _ModelEdit(QtWidgets.QLineEdit):
     def __init__(self, dialog):
         super().__init__()
         self.dialog = dialog
+        self.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft)
+        self.textChanged.connect(self._sync_display)
+
+    def _sync_display(self,text):
+        self.setToolTip(text)
+        self.dialog.model.setToolTip(text)
+        if not self.hasFocus():self.setCursorPosition(0)
+        self.update()
+
+    def display_text(self):
+        return self.fontMetrics().elidedText(self.text(),QtCore.Qt.TextElideMode.ElideRight,max(0,self.contentsRect().width()-4))
+
+    def paintEvent(self,event):
+        if self.hasFocus():
+            return super().paintEvent(event)
+        # QLineEdit otherwise scrolls to the end after setCurrentText. Draw the
+        # idle label independently while keeping the actual editable value intact.
+        painter=QtGui.QPainter(self)
+        option=QtWidgets.QStyleOptionFrame()
+        self.initStyleOption(option)
+        self.style().drawPrimitive(QtWidgets.QStyle.PrimitiveElement.PE_PanelLineEdit,option,painter,self)
+        painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.Text if self.isEnabled() else QtGui.QPalette.ColorRole.PlaceholderText))
+        painter.drawText(self.contentsRect().adjusted(2,0,-2,0),QtCore.Qt.AlignmentFlag.AlignLeft|QtCore.Qt.AlignmentFlag.AlignVCenter,self.display_text())
+
+    def focusOutEvent(self,event):
+        super().focusOutEvent(event)
+        self.setCursorPosition(0)
+        self.update()
 
     def contextMenuEvent(self, event):
         self.dialog._paste_menu(self, event.globalPos())
@@ -310,9 +369,9 @@ class AIImageDialog(Modal):
         self.save_row = QtWidgets.QHBoxLayout()
         self.save_row.addStretch()
         self.overwrite_button = button('覆盖原图', callback=lambda: self._request_save('overwrite'))
-        self.new_button = button('存为新图', callback=lambda: self._request_save('new'))
         self.add_button = button('添加到画板', 'primary', lambda: self._request_save('new'))
-        for control in (self.overwrite_button, self.new_button, self.add_button):
+        self.new_button = self.add_button  # Existing owner/test handle for the same new-image action.
+        for control in (self.overwrite_button, self.add_button):
             self.save_row.addWidget(control)
         layout.addLayout(self.save_row)
         self.body.addWidget(self.stage_panel, 1)
@@ -591,7 +650,7 @@ class AIImageDialog(Modal):
         if (not self.session_active or self.busy or self._candidate is None or
                 self._candidate_saved or self._commit_pending):
             return
-        if self._candidate_mode == 'reference' and action != 'new':
+        if action not in ('new','overwrite'):
             return
         self._commit_pending = True
         self._refresh_actions()
@@ -613,20 +672,12 @@ class AIImageDialog(Modal):
 
     def _refresh_actions(self):
         has_result = self._candidate is not None
-        beautify = self._candidate_mode == 'beautify'
-        self.overwrite_button.setVisible(has_result and beautify)
-        self.new_button.setVisible(has_result and beautify)
-        self.add_button.setVisible(has_result and not beautify)
         enabled = has_result and not (self.busy or self._commit_pending or self._candidate_saved)
-        for control in (self.overwrite_button, self.new_button, self.add_button):
+        for control in (self.overwrite_button,self.add_button):
+            control.setVisible(has_result)
             control.setEnabled(enabled)
         self.compare_button.setVisible(has_result)
         self.generate_button.setEnabled(not (self.busy or self._commit_pending))
-        default = self._settings.get('default_beautify_save', 'new') if hasattr(self, '_settings') else 'new'
-        for control, action in [(self.overwrite_button, 'overwrite'), (self.new_button, 'new')]:
-            control.setObjectName('primary' if action == default else '')
-            control.style().unpolish(control)
-            control.style().polish(control)
 
     def _compare_start(self):
         self._compare_time.start()
@@ -648,48 +699,50 @@ class AIImageDialog(Modal):
         self.preview_label.setText('原图' if original else '生成结果')
         self.preview.update()
 
+    def _resize_references(self):
+        side=max(30,(self.refs_canvas.width()-3*self.refs_layout.spacing())//4)
+        height=min(side,78+max(0,self.height()-460)//2)
+        if self.refs_canvas.height()!=height:self.refs_canvas.setFixedHeight(height)
+
     def _render_references(self):
         while self.refs_layout.count():
             item = self.refs_layout.takeAt(0)
             if item.widget():
                 item.widget().hide()
                 item.widget().deleteLater()
-        compact=getattr(self,'_compact',False)
-        height=40 if compact else 58
-        self.refs_canvas.setFixedHeight(height)
-        self._reference_page=max(0,min(self._reference_page,max(0,(len(self.references)-1)//2)))
-        primary=QtWidgets.QWidget()
-        primary.setFixedSize(44,height)
-        thumb=QtWidgets.QLabel(primary)
-        thumb.setGeometry(0,0,44,height-14)
-        thumb.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        thumb.setPixmap(self._original_pixmap.scaled(44,height-14,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
-        label=QtWidgets.QLabel('主参考图' if self.mode=='reference' else '原图',primary)
-        label.setStyleSheet('font-size:10px;color:#61748e;')
-        label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        label.setGeometry(0,height-14,44,14)
-        self.refs_layout.addWidget(primary)
-        start=self._reference_page*2
-        for ref in self.references[start:start+2]:
-            cell=_ReferenceCell(ref,self.remove_reference,height,self.busy)
-            self.refs_layout.addWidget(cell)
-        if len(self.references)>2:
-            pager=QtWidgets.QWidget()
-            pager.setFixedWidth(18)
-            row=QtWidgets.QVBoxLayout(pager)
-            row.setContentsMargins(0,0,0,0)
-            row.setSpacing(0)
-            for delta,text,enabled in [(-1,'‹',start>0),(1,'›',start+2<len(self.references))]:
-                control=button(text,'minor',lambda checked=False,d=delta:self._page_references(d))
+        # The primary occupies column one on every page. The remaining three
+        # slots page all existing references followed by one add-image slot.
+        self._reference_page=max(0,min(self._reference_page,len(self.references)//3))
+        primary=_ReferenceCell(self._original_pixmap)
+        self.refs_layout.addWidget(primary,1)
+        self.reference_tiles=[primary]
+        if len(self.references)>=3:
+            for delta,text,enabled in [(-1,'‹',self._reference_page>0),(1,'›',self._reference_page<len(self.references)//3)]:
+                control=button(text,'aiRemove',lambda checked=False,d=delta:self._page_references(d))
+                control.setParent(primary)
+                control.setAccessibleName('上一组参考图' if delta<0 else '下一组参考图')
+                control.setToolTip(control.accessibleName())
                 control.setEnabled(enabled)
-                row.addWidget(control)
-            self.refs_layout.addWidget(pager)
-        self.choose_references_button=button('+ 点击 / 拖入\nCtrl+V 粘贴','referencePicker',self.choose_references)
-        self.choose_references_button.setMinimumWidth(0)
+                primary.page_controls.append(control)
+        start=self._reference_page*3
+        items=self.references+[None]
+        self.choose_references_button=button('+\n粘贴/拖入','referencePicker',self.choose_references)
+        self.choose_references_button.setParent(self.refs_canvas)
+        self.choose_references_button.setMinimumSize(0,0)
         self.choose_references_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
-        self.choose_references_button.setToolTip('点击、拖入或 Ctrl+V 粘贴额外参考图')
+        self.choose_references_button.setAccessibleName('添加参考图')
+        self.choose_references_button.setToolTip('点击选择、拖入或 Ctrl+V 粘贴参考图')
         self.choose_references_button.setEnabled(not self.busy)
-        self.refs_layout.addWidget(self.choose_references_button,1)
+        self.choose_references_button.hide()
+        for ref in items[start:start+3]:
+            cell=(self.choose_references_button if ref is None else
+                  _ReferenceCell(QtGui.QPixmap.fromImage(ref.thumbnail),ref,self.remove_reference,self.busy))
+            self.refs_layout.addWidget(cell,1)
+            self.reference_tiles.append(cell)
+            cell.show()
+        for _ in range(4-len(self.reference_tiles)):
+            self.refs_layout.addStretch(1)
+        self._resize_references()
 
     def _page_references(self,delta):
         self._reference_page+=delta
@@ -741,7 +794,7 @@ class AIImageDialog(Modal):
             self._set_status('参考图合计不能超过96MiB', True)
             return
         self.references.append(ref)
-        self._reference_page=(len(self.references)-1)//2
+        self._reference_page=(len(self.references)-1)//3
         self._render_references()
 
     @staticmethod
@@ -831,6 +884,8 @@ class AIImageDialog(Modal):
         if not self.session_active or not isinstance(watched, QtWidgets.QWidget) or not (watched is self or self.isAncestorOf(watched)):
             return super().eventFilter(watched, event)
         kind = event.type()
+        if kind==QtCore.QEvent.Type.Resize and watched is self.refs_canvas:
+            self._resize_references()
         if kind in (QtCore.QEvent.Type.ShortcutOverride, QtCore.QEvent.Type.KeyPress):
             paste = event.matches(QtGui.QKeySequence.StandardKey.Paste) or (
                 event.key() == QtCore.Qt.Key.Key_Insert and event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
@@ -864,12 +919,15 @@ class AIImageDialog(Modal):
         compact=self.height()<600
         changed=compact!=self._compact
         self._compact=compact
+        self.panel_layout.setContentsMargins(18,12 if compact else 16,18,12 if compact else 16)
+        self.panel_layout.setSpacing(8 if compact else 12)
         self.tools_layout.setSpacing(3 if compact else 5)
         self.tools_layout.setContentsMargins(6,4,6,4) if compact else self.tools_layout.setContentsMargins(8,8,8,8)
         self.reference_label.setVisible(not compact)
         if changed:
             self._layout_styles()
             self._render_references()
+        self._resize_references()
         self._update_stage_status()
 
     def resizeEvent(self, event):

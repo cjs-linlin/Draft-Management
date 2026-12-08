@@ -1,5 +1,6 @@
 """Native integration with real storage and scoped, synthetic generation results."""
 from copy import deepcopy
+import hashlib
 import os
 from pathlib import Path
 import sys
@@ -160,6 +161,40 @@ class AIIntegration(unittest.TestCase):
         field=row.findChild(QtWidgets.QLineEdit)
         field.setText('覆盖后仍可编辑分类');field.returnPressed.emit();settle()
         self.assertEqual(self.store.state['categories'][0]['name'],'覆盖后仍可编辑分类')
+
+    def test_reference_overwrite_preserves_backup_and_rolls_back_then_retries(self):
+        dialog=self.image_dialog()
+        source=deepcopy(self.window.current_page()['media'][0]);source_id=source['id']
+        original_path=self.store.asset_path(source_id)
+        QtTest.QTest.mouseClick(dialog.mode_buttons['reference'],QtCore.Qt.MouseButton.LeftButton);settle()
+        self.generate(dialog)
+        self.assertTrue(dialog.overwrite_button.isVisible())
+        self.assertTrue(dialog.add_button.isVisible())
+        self.assertLess(dialog.overwrite_button.geometry().right(),dialog.add_button.geometry().left())
+        self.assertEqual(dialog.add_button.objectName(),'primary')
+        before=self.store.describe()
+        self.store._db.execute("CREATE TRIGGER fail_reference_history BEFORE INSERT ON asset_history BEGIN SELECT RAISE(ABORT, 'synthetic reference failure'); END")
+        self.store._db.commit()
+        QtTest.QTest.mouseClick(dialog.overwrite_button,QtCore.Qt.MouseButton.LeftButton);settle()
+        self.assertEqual(self.store.describe(),before)
+        self.assertEqual(self.store.asset_path(source_id).read_bytes(),self.original)
+        self.assertEqual(self.store._history(),[])
+        self.assertTrue(dialog.overwrite_button.isEnabled())
+        self.store._db.execute('DROP TRIGGER fail_reference_history');self.store._db.commit()
+        QtTest.QTest.mouseClick(dialog.overwrite_button,QtCore.Qt.MouseButton.LeftButton);settle()
+        self.assertEqual(self.store.asset_path(source_id).read_bytes(),self.generated.data)
+        self.assertEqual(original_path.read_bytes(),self.original)
+        self.assertEqual(len(self.window.current_page()['media']),1)
+        history=self.store._history()
+        self.assertEqual(len(history),1)
+        self.assertEqual(history[0]['card'],source)
+        self.assertEqual(history[0]['sha256'],hashlib.sha256(self.original).hexdigest())
+        revision=self.store.revision
+        QtTest.QTest.mouseClick(dialog.overwrite_button,QtCore.Qt.MouseButton.LeftButton);settle()
+        self.assertEqual(self.store.revision,revision)
+        reopened=Storage(self.store.data_dir)
+        try:self.assertEqual(reopened._history(),history)
+        finally:reopened.close()
 
     def test_restore_nonempty_ui_preserves_settings_and_closes_stale_preview(self):
         dialog=self.image_dialog()
