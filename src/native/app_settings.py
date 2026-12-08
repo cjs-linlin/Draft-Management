@@ -10,36 +10,49 @@ import tempfile
 import threading
 import uuid
 import stat
+import weakref
 from urllib.parse import urlsplit
 
 import win32crypt
 
+try:
+    from .ai_config import DEFAULT_STYLES, migrate_legacy_styles, normalize_styles, style_entries
+except ImportError:
+    from ai_config import DEFAULT_STYLES, migrate_legacy_styles, normalize_styles, style_entries
 
-STYLE_PRESETS = [
-    ("enhance", "高清增强", "在保持主体、构图和原意的前提下提升清晰度、细节和画面质量，避免过度锐化。"),
-    ("minimal", "极简高级", "保持主体和原意，以克制的色彩、简洁的背景和精致细节呈现极简高级质感。"),
-    ("soft_light", "柔和光影", "保持主体和原意，优化柔和自然的光影与色彩，呈现舒适通透的画面。"),
-    ("commercial", "商业质感", "保持主体和原意，优化材质、光影和细节，呈现专业商业摄影质感。"),
-    ("illustration", "插画风", "保持主体特征与画面信息，将画面转化为协调、精致的插画风格。"),
-    ("none", "无", ""),
-]
+STYLE_PRESETS = [(item["id"], item["name"], item["prompt"])
+                 for item in style_entries({"styles": DEFAULT_STYLES})]
 RATIO_CHOICES = [("original", "跟随原图"), ("1:1", "1:1"), ("4:3", "4:3"),
                  ("3:4", "3:4"), ("16:9", "16:9"), ("9:16", "9:16")]
 DEFAULT_ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/images/generations"
 DEFAULT_MODEL = "doubao-seedream-4-0-20260415"
 _DEFAULTS = {
-    "version": 1, "export_directory": "",
+    "version": 2, "export_directory": "",
     "description_include_absolute_paths": True, "description_grouped": True,
     "always_on_top": False, "paste_image_naming": "sequence",
     "api_endpoint": DEFAULT_ENDPOINT, "generation_model": DEFAULT_MODEL,
     "refinement_model": "", "default_ratio": "original", "default_beautify_save": "new",
-    "style_prompts": {key: prompt for key, _label, prompt in STYLE_PRESETS},
+    "styles": deepcopy(DEFAULT_STYLES),
 }
 DEFAULTS = deepcopy(_DEFAULTS)
+DEFAULTS["style_prompts"] = {key: prompt for key, _label, prompt in STYLE_PRESETS}
 _KEY_FIELD = "protected_api_key"
 _ENTROPY = b"DraftBox.Native.AppSettings.v1"
 _UI_FORBIDDEN = 1  # CRYPTPROTECT_UI_FORBIDDEN, current-user scope (no LOCAL_MACHINE).
 _MAX_FILE_BYTES = 256 * 1024
+_PATH_LOCKS = weakref.WeakValueDictionary()
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _settings_lock(path):
+    # Serialise separate stores for the same file before the optimistic byte check.
+    key = os.path.normcase(os.path.abspath(path))
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PATH_LOCKS[key] = lock
+        return lock
 
 
 class SettingsError(ValueError):
@@ -62,11 +75,27 @@ def _read_existing(path):
 
 
 def _validate(values: dict) -> dict:
-    if not isinstance(values, dict) or set(values) != set(_DEFAULTS):
+    if not isinstance(values, dict):
         raise SettingsError("设置字段无效。")
     result = deepcopy(values)
-    if type(result["version"]) is not int or result["version"] != 1:
+    if type(result.get("version")) is not int or result["version"] not in (1, 2):
         raise SettingsError("设置版本不受支持。")
+    expected = set(_DEFAULTS)
+    if result["version"] == 1:
+        expected = expected - {"styles"} | {"style_prompts"}
+    if set(result) != expected:
+        raise SettingsError("设置字段无效。")
+    try:
+        if result["version"] == 1:
+            prompts = result.pop("style_prompts")
+            if not isinstance(prompts, dict) or set(prompts) != set(DEFAULTS["style_prompts"]):
+                raise ValueError("风格模板无效。")
+            result["styles"] = migrate_legacy_styles(prompts)
+            result["version"] = 2
+        else:
+            result["styles"] = normalize_styles(result["styles"])
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
     for key in ("description_include_absolute_paths", "description_grouped", "always_on_top"):
         if type(result[key]) is not bool:
             raise SettingsError("设置选项无效。")
@@ -94,20 +123,13 @@ def _validate(values: dict) -> dict:
         raise SettingsError("图片比例无效。")
     if result["default_beautify_save"] not in ("new", "overwrite"):
         raise SettingsError("美化保存方式无效。")
-    prompts = result["style_prompts"]
-    if not isinstance(prompts, dict) or set(prompts) != set(_DEFAULTS["style_prompts"]):
-        raise SettingsError("风格模板无效。")
-    if any(not isinstance(v, str) or len(v) > 8000 or "\x00" in v for v in prompts.values()):
-        raise SettingsError("风格模板内容无效。")
-    if prompts["none"]:
-        raise SettingsError("无风格模板须为空。")
     return result
 
 
 class AppSettings:
     def __init__(self, data_dir: Path):
         self.path = Path(data_dir) / "app-settings.json"
-        self._lock = threading.RLock()
+        self._lock = _settings_lock(self.path)
         self._values = deepcopy(_DEFAULTS)
         self._protected = ""
         self._source_bytes = None
@@ -135,7 +157,10 @@ class AppSettings:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return deepcopy(self._values)
+            result = deepcopy(self._values)
+            result["style_prompts"] = {item["id"]: item["prompt"]
+                                       for item in style_entries(result)}
+            return result
 
     def has_api_key(self) -> bool:
         with self._lock:
@@ -162,15 +187,21 @@ class AppSettings:
         with self._lock:
             if self.load_error:
                 raise SettingsError(self.load_error)
-            if not isinstance(changes, dict) or set(changes) - set(_DEFAULTS):
+            if not isinstance(changes, dict) or set(changes) - set(DEFAULTS):
                 raise SettingsError("设置字段无效。")
-            values = self.snapshot()
+            if "styles" in changes and "style_prompts" in changes:
+                raise SettingsError("风格设置不能同时使用两种格式。")
+            values = deepcopy(self._values)
             updates = deepcopy(changes)
             if "style_prompts" in updates:
                 prompts = updates["style_prompts"]
-                if not isinstance(prompts, dict) or set(prompts) - set(values["style_prompts"]):
+                allowed = {item["id"] for item in values["styles"]} | {"none"}
+                if (not isinstance(prompts, dict) or set(prompts) - allowed
+                        or prompts.get("none", "") != ""):
                     raise SettingsError("风格模板无效。")
-                values["style_prompts"].update(prompts)
+                for item in values["styles"]:
+                    if item["id"] in prompts:
+                        item["prompt"] = prompts[item["id"]]
                 del updates["style_prompts"]
             values.update(updates)
             values = _validate(values)
@@ -200,6 +231,8 @@ class AppSettings:
                         raise SettingsError("API密钥无法加密，原设置已保留。") from None
             payload = dict(values, **{_KEY_FIELD: protected})
             encoded = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+            if len(encoded) > _MAX_FILE_BYTES:
+                raise SettingsError("设置内容超过大小限制。")
             temporary = None
             try:
                 current = _read_existing(self.path)
@@ -212,6 +245,8 @@ class AppSettings:
                     stream.write(encoded)
                     stream.flush()
                     os.fsync(stream.fileno())
+                if _read_existing(self.path) != self._source_bytes:
+                    raise SettingsError("设置文件已变化，请重新打开设置。")
                 if repair_credential:
                     backup = self.path.with_name("app-settings.corrupt-" + uuid.uuid4().hex + ".bak")
                     with backup.open("xb") as stream:
