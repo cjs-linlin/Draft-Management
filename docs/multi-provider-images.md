@@ -26,3 +26,14 @@ L2普通功能扩展，复用QtNetwork/取消/凭据安全/事务存储，独立
 - root写image_platforms.py、settings_dialog.py、ai_widgets.py、安装资源清单、UI/集成测试及文档。各worktree同基准契约，commit后root cherry-pick，最终非实现者实际审查/测试。
 
 验证v1/v2合成DPAPI完整迁移，多平台Key独立保留/清除/替换/取消/原子失败与并发；火山不回归；真实QtNetwork loopback三家请求/响应/鉴权失败/重定向/TLS/取消/密钥反射/下载无Key/大小及图数限制/未知模型零POST；UI切平台、未保存输入、参考上限/比例、主图必传、保存目标冻结、540×460与默认窗口无裁切；最终全回归。真实Key与云效果不代测。
+
+
+## 开发与验证完成（2026-12-08）
+
+- 当前feature/multi-provider-images由main8005513开始；配置5c9d116、网络d7f3b5f、UI/资源cce7fe0、平台名称完整显示d799aaf、仅测试夹具修复a8b448d。产品源以d799aaf为最终审查版本，后续未改。
+- 配置schema3、多平台暂存/保存/清除/取消、原火山密文延续已完成；新平台只接已确认参考模型。Minimax默认H3 / images/edits；硅基默认Qwen Edit 2509，主+2额外图，跟随原图，单图旧Edit亦可选；未知模型拒绝。智谱按限定暂缓，不增加文字模式。
+- 最终完整unittest：186项，185通过、1项Windows symlink权限跳过，退出0，275.891秒。[最终日志](../output/multi-provider-final-full-tests.log)。包括旧草稿/迁移/备份/恢复/安装/视频UI、配置36、网络新增20/火山22、原UI36及新平台UI5等，不能与子集合计重复计数。
+- 初次186项中有1条测试因count==2而实际3误报，其余184通过、1skip；已区分注入和真实WinError5/32，维持最多4次、真实退避、原子结果/密文/并发保护后，整个186重跑通过。产品定点0.17秒文件原子替换退避与每次冲突重检保留。原失败日志仍在multi-provider-full-tests.log。
+- 非实现者独立配置/UI61、真实QtNetwork loopback50、原子重试7检查点均通过，独立正常app.pyw smoke退出0；主控与独立者实际查看三平台默认/窄屏截图。见 [独立审查](multi-provider-review.md)。只使用合成数据/Key及loopback，未调用真实付费云端。
+- 网络保留TLS、重定向禁止、无Key独立下载、敏感值反射拒绝、取消和无收费重试；MiniMax仅收费POST超时扩为600秒，检测/下载仍30秒，取消立即返回。没有改Storage/草稿结构/保存事务。
+- 按用户最新授权，下一步直接合并、推送、原生更新安装；真实账户模型权限/云端画面效果未代测，不能将本地mock通过称为真实云出图通过。

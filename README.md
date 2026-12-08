@@ -1,14 +1,15 @@
 # 草稿箱
 
-## 统一设置与火山方舟图片
+## 统一设置与多平台参考生图
 
-2026-12-08用户验收通过，功能已由 `feature/volcengine-ai-settings` 合并至 `main`，正式程序已更新安装。项目仓库：[Draft-Management](https://github.com/cjs-linlin/Draft-Management)。四分区设置与紧凑AI面板的实现及验证见[迭代记录](docs/ai-layout-iteration.md)。
+2026-12-08用户验收通过，功能已由 `feature/volcengine-ai-settings` 合并至 `main`，正式程序已更新安装。项目仓库：[Draft-Management](https://github.com/cjs-linlin/Draft-Management)。四分区设置与紧凑AI面板的实现及验证见[迭代记录](docs/ai-layout-iteration.md)。新增多平台实现见[接入记录](docs/multi-provider-images.md)。
 
 - 左下角直接打开设置；顶部仅保留打开文件夹、复制文件夹路径、复制说明文档。设置包括目录/导出/恢复/说明格式、AI凭据/模型/连接检测、独立风格管理、置顶/命名/安全清理。
 - 图片预览右侧支持美化/参考生图、可新增/删除/改名/改模板的动态风格（固定“无”在末尾）、等大四格参考图（主图角标、多图翻页、悬浮删除）、提示词/模型/比例、异步生成和原图对比。粘贴图片只进参考槽，文字照常粘贴。两模式结果都提供次级“覆盖原图”和主“添加到画板”，显式保存后才入库，覆盖历史保留。
 - 设置与AI面板无需滚动查找控件；模型/比例同排，提示词弹性伸缩，生成按钮完整可见。风格和参考图较多时使用紧凑翻页，长文本仍可在编辑器内滚动。全部下拉框使用显式箭头及统一弹出列表；模型ID闲置时从左显示、右侧省略，悬浮可见完整ID，编辑/提交始终保留完整值。
-- 生图请求默认 `watermark: false`；是否支持该字段以所选自定义模型的接口能力为准。
-- API Key使用当前用户Windows DPAPI，仅存独立配置；不进草稿备份/日志。连接检测仅GET模型列表，不进行出图；生图每次点击最多一次POST，取消不保证服务端撤销或免计费。
+- 可选火山方舟、MiniMax H3、硅基流动Qwen Image Edit；各平台独立加密Key/Endpoint/模型，切换后按模型限制参考图数与比例，超限明确阻止，不自动丢图。智谱目前公开生图API仅接文字，按“仅参考图模型”的范围暂缓。
+- 火山生图请求默认 `watermark: false`；MiniMax按官方默认关闭显式水印，硅基采用官方下游处理水印头；不承诺移除平台隐式水印。
+- API Key使用当前用户Windows DPAPI，仅存独立配置；不进草稿备份/日志。连接检测仅GET对应平台模型列表，不进行出图；生图每次点击最多一次POST，取消不保证服务端撤销或免计费。
 - “复制说明文档”现在复制Markdown正文，导出同一格式为.md；两项排版偏好共用，内部目录说明.json协议保留。
 - 完整备份升级为v2，包含当前草稿与覆盖历史；恢复兼容旧v1，保留本机绑定与设置，恢复前另存完整备份。清理保护有效/历史/正在使用素材、未知文件和链接，不扫描绑定目录或用户导出；无法证明安全的staging残留保留。
 - 隔离预览入口：[草稿箱-功能预览.lnk](output/ai-settings-preview/草稿箱-功能预览.lnk)或`build/run-ai-preview.pyw`，数据仅在`output/ai-settings-preview/data`，首次以合成示例初始化，已有预览草稿与绑定保留，不复制正式草稿或Key。独立AppID为DraftBox.Native.Preview。正式更新已按用户授权完成；后续更新模式为`build/install-native.py --update`，只更新程序并保留数据/设置/入口，不重跑旧迁移。
