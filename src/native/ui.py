@@ -19,10 +19,12 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 try:
     from .storage import Storage
     from .app_settings import AppSettings
+    from .ui_controls import COMBO_STYLE
     from . import windows_integration as windows
 except ImportError:
     from storage import Storage
     from app_settings import AppSettings
+    from ui_controls import COMBO_STYLE
     import windows_integration as windows
 
 
@@ -99,6 +101,7 @@ QMenu::item:selected {background:#e8eef8;}
 QSlider::groove:horizontal {height:4px;background:#d5deeb;border-radius:2px;}
 QSlider::handle:horizontal {width:12px;margin:-4px 0;background:#28588d;border-radius:6px;}
 '''
+STYLE += COMBO_STYLE
 
 
 def button(text='', name='', callback=None, glyph=None):

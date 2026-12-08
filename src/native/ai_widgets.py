@@ -10,11 +10,15 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 try:
     from .ui import Modal, button, STYLE
-    from .app_settings import STYLE_PRESETS, RATIO_CHOICES
+    from .app_settings import RATIO_CHOICES
+    from .ai_config import style_entries, style_prompt
+    from .ui_controls import ComboBox
     from .volcengine_images import build_prompt
 except ImportError:
     from ui import Modal, button, STYLE
-    from app_settings import STYLE_PRESETS, RATIO_CHOICES
+    from app_settings import RATIO_CHOICES
+    from ai_config import style_entries, style_prompt
+    from ui_controls import ComboBox
     from volcengine_images import build_prompt
 
 
@@ -30,16 +34,17 @@ AI_STYLE = '''
 QFrame#aiStage {background:#edf1f7;border:1px solid #dce3ed;border-radius:11px;}
 QWidget#aiTools {background:#f6f8fc;border-radius:11px;}
 QWidget#aiReferences {background:transparent;}
-QTextEdit#aiPrompt,QComboBox {background:white;border:1px solid #d8e0eb;border-radius:8px;padding:7px;}
-QTextEdit#aiPrompt:focus,QComboBox:focus {border-color:#8da9cd;}
-QComboBox {min-height:22px;}
-QComboBox::drop-down {border:0;width:22px;}
-QPushButton#aiChoice {padding:6px 4px;min-height:20px;border-radius:7px;}
+QTextEdit#aiPrompt {background:white;border:1px solid #d8e0eb;border-radius:8px;padding:7px;}
+QTextEdit#aiPrompt:focus {border-color:#8da9cd;}
+QPushButton#aiChoice {padding:3px 4px;min-height:18px;border-radius:7px;}
 QPushButton#aiChoice:checked {background:#e6eefc;color:#28588d;border-color:#81a7d9;}
 QLabel#aiStatus {color:#61748e;}
 QLabel#aiError {color:#a13e46;}
 QLabel#aiLabel {font-weight:600;color:#465b76;}
-QPushButton#aiRemove {padding:0;min-height:0;border-radius:9px;background:white;}
+QPushButton#aiRemove {padding:0;min-height:0;border-radius:8px;background:white;}
+QPushButton#referencePicker {padding:2px;min-height:0;background:#edf2fb;border:1px dashed #b7c6de;border-radius:7px;color:#607b9e;}
+QWidget#aiTools QPushButton#primary {padding:4px 8px;min-height:18px;}
+QWidget#aiTools QPushButton#minor {padding:1px 3px;min-height:16px;}
 '''
 
 
@@ -63,6 +68,52 @@ def _decode(data: bytes, size: QtCore.QSize) -> QtGui.QImage:
 class _Reference:
     data: bytes
     thumbnail: QtGui.QImage
+
+
+class _ReferenceCell(QtWidgets.QWidget):
+    def __init__(self, reference, remove, height, busy):
+        super().__init__()
+        self.setFixedSize(44,height)
+        thumb=QtWidgets.QLabel(self)
+        thumb.setGeometry(0,0,44,height)
+        thumb.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        thumb.setPixmap(QtGui.QPixmap.fromImage(reference.thumbnail).scaled(44,height,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
+        self.remove_button=button(name='aiRemove',glyph='close')
+        self.remove_button.setParent(self)
+        self.remove_button.setGeometry(27,0,17,17)
+        self.remove_button.setAccessibleName('移除参考图')
+        self.remove_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
+        self.remove_button.setEnabled(not busy)
+        self.remove_button.clicked.connect(lambda:remove(reference))
+        self.remove_button.hide()
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName('额外参考图，按 Delete 移除')
+        self._remove = lambda: remove(reference)
+        self._busy = busy
+
+    def keyPressEvent(self,event):
+        if event.key() in (QtCore.Qt.Key.Key_Delete,QtCore.Qt.Key.Key_Backspace) and not self._busy:
+            self._remove()
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+    def enterEvent(self,event):
+        self.remove_button.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self,event):
+        if not self.hasFocus():
+            self.remove_button.hide()
+        super().leaveEvent(event)
+
+    def focusInEvent(self,event):
+        self.remove_button.show()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self,event):
+        self.remove_button.hide()
+        super().focusOutEvent(event)
 
 
 class _ReferenceSignals(QtCore.QObject):
@@ -267,18 +318,15 @@ class AIImageDialog(Modal):
         self.body.addWidget(self.stage_panel, 1)
 
     def _build_tools(self):
-        self.tools_scroll = QtWidgets.QScrollArea()
-        self.tools_scroll.setWidgetResizable(True)
-        self.tools_scroll.setMinimumWidth(0)
-        self.tools_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
-        self.tools_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         self.tools = QtWidgets.QWidget(objectName='aiTools')
+        self.tools.setMinimumSize(0,0)
         self.tools.setAcceptDrops(True)
-        layout = QtWidgets.QVBoxLayout(self.tools)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(6)
+        self.tools_scroll = self.tools  # Kept as the panel handle; no scrolling container.
+        self.tools_layout = layout = QtWidgets.QVBoxLayout(self.tools)
+        layout.setContentsMargins(8,8,8,8)
+        layout.setSpacing(5)
         modes = QtWidgets.QHBoxLayout()
-        modes.setSpacing(6)
+        modes.setSpacing(5)
         self.mode_group = QtWidgets.QButtonGroup(self)
         self.mode_buttons = {}
         for mode, text in [('beautify', '美化原图'), ('reference', '参考生新图')]:
@@ -290,75 +338,120 @@ class AIImageDialog(Modal):
             self.mode_buttons[mode] = control
             modes.addWidget(control, 1)
         layout.addLayout(modes)
-        layout.addWidget(QtWidgets.QLabel('风格', objectName='aiLabel'))
-        styles = QtWidgets.QGridLayout()
-        styles.setSpacing(6)
+        styles_heading=QtWidgets.QHBoxLayout()
+        styles_heading.setSpacing(4)
+        styles_heading.addWidget(QtWidgets.QLabel('风格',objectName='aiLabel'),1)
+        self.style_previous=button('‹','minor',lambda:self._page_styles(-1))
+        self.style_next=button('›','minor',lambda:self._page_styles(1))
+        self.manage_styles_button=button('管理','minor',lambda:self.settings_requested.emit('styles'))
+        for control in (self.style_previous,self.style_next,self.manage_styles_button):
+            styles_heading.addWidget(control)
+        layout.addLayout(styles_heading)
+        self.styles_layout=QtWidgets.QGridLayout()
+        self.styles_layout.setSpacing(4)
         self.style_group = QtWidgets.QButtonGroup(self)
         self.style_buttons = {}
-        for index, (key, label, _) in enumerate(STYLE_PRESETS):
-            control = button(label, 'aiChoice')
-            control.setCheckable(True)
-            control.setChecked(key == self.style_id)
-            control.clicked.connect(lambda checked=False, value=key: setattr(self, 'style_id', value))
-            self.style_group.addButton(control)
-            self.style_buttons[key] = control
-            styles.addWidget(control, index // 3, index % 3)
-        layout.addLayout(styles)
-        refs_heading = QtWidgets.QHBoxLayout()
+        self._style_page=0
+        self._compact=False
+        layout.addLayout(self.styles_layout)
         self.reference_label = QtWidgets.QLabel('参考图', objectName='aiLabel')
-        refs_heading.addWidget(self.reference_label, 1)
-        self.choose_references_button = button('添加参考图', callback=self.choose_references)
-        refs_heading.addWidget(self.choose_references_button)
-        layout.addLayout(refs_heading)
-        self.refs_scroll = QtWidgets.QScrollArea()
-        self.refs_scroll.setWidgetResizable(True)
-        self.refs_scroll.setFixedHeight(84)
-        self.refs_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
-        self.refs_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
-        self.refs_canvas = QtWidgets.QWidget(objectName='aiReferences')
-        self.refs_layout = QtWidgets.QHBoxLayout(self.refs_canvas)
-        self.refs_layout.setContentsMargins(0, 0, 0, 0)
-        self.refs_layout.setSpacing(8)
-        self.refs_scroll.setWidget(self.refs_canvas)
-        layout.addWidget(self.refs_scroll)
-        self._render_references()
-        layout.addWidget(QtWidgets.QLabel('提示词', objectName='aiLabel'))
+        layout.addWidget(self.reference_label)
+        self.refs_canvas=QtWidgets.QWidget(objectName='aiReferences')
+        self.refs_canvas.setMinimumWidth(0)
+        self.refs_layout=QtWidgets.QHBoxLayout(self.refs_canvas)
+        self.refs_layout.setContentsMargins(0,0,0,0)
+        self.refs_layout.setSpacing(5)
+        self._reference_page=0
+        layout.addWidget(self.refs_canvas)
         self.prompt = _PromptEdit(self)
-        self.prompt.setPlaceholderText('描述希望的画面或调整…')
+        self.prompt.setPlaceholderText('提示词：描述画面或希望的调整…')
         self.prompt.setAccessibleName('AI图片提示词')
-        self.prompt.setFixedHeight(88)
-        layout.addWidget(self.prompt)
-        layout.addWidget(QtWidgets.QLabel('模型', objectName='aiLabel'))
-        self.model = QtWidgets.QComboBox()
+        self.prompt.setMinimumSize(0,30)
+        self.prompt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.prompt,1)
+        parameters=QtWidgets.QHBoxLayout()
+        parameters.setSpacing(8)
+        self.model = ComboBox()
         self.model.setEditable(True)
         self.model.setLineEdit(_ModelEdit(self))
-        self.model.setMinimumWidth(0)
-        self.model.setSizeAdjustPolicy(QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.model.setMinimumContentsLength(8)
         self.model.setAccessibleName('生成模型')
-        layout.addWidget(self.model)
-        layout.addWidget(QtWidgets.QLabel('比例', objectName='aiLabel'))
-        self.ratio = QtWidgets.QComboBox()
+        self.ratio = ComboBox()
         for value, label in RATIO_CHOICES:
             self.ratio.addItem(label, value)
         self.ratio.setAccessibleName('生成比例')
-        layout.addWidget(self.ratio)
+        for label,control,stretch in [('模型',self.model,65),('比例',self.ratio,35)]:
+            box=QtWidgets.QVBoxLayout()
+            box.setSpacing(2)
+            box.addWidget(QtWidgets.QLabel(label,objectName='aiLabel'))
+            box.addWidget(control)
+            parameters.addLayout(box,stretch)
+        layout.addLayout(parameters)
+        bottom=QtWidgets.QHBoxLayout()
+        self.settings_button = button('接口设置','minor',lambda:self.settings_requested.emit('ai'))
+        bottom.addWidget(self.settings_button)
         self.generate_button = button('生成', 'primary', self.generate)
-        layout.addWidget(self.generate_button)
+        bottom.addWidget(self.generate_button,1)
+        layout.addLayout(bottom)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setRange(0, 0)
-        self.progress.setFixedHeight(4)
+        self.progress.setFixedHeight(3)
         self.progress.setTextVisible(False)
         self.progress.hide()
         layout.addWidget(self.progress)
         self.status = QtWidgets.QLabel('', objectName='aiStatus')
-        self.status.setWordWrap(True)
+        self.status.setMinimumWidth(0)
+        self.status.setFixedHeight(17)
+        self.status.hide()
         layout.addWidget(self.status)
-        self.settings_button = button('AI设置', 'minor', lambda: self.settings_requested.emit('ai'))
-        layout.addWidget(self.settings_button, alignment=QtCore.Qt.AlignmentFlag.AlignRight)
-        layout.addStretch()
-        self.tools_scroll.setWidget(self.tools)
-        self.body.addWidget(self.tools_scroll)
+        self.body.addWidget(self.tools)
+        self._render_references()
+
+    def _reload_styles(self):
+        entries=style_entries(self._settings)
+        keys={v['id'] for v in entries}
+        if self.style_id not in keys:
+            self.style_id=entries[0]['id']
+            self._style_page=0
+        for control in self.style_buttons.values():
+            self.style_group.removeButton(control)
+            control.deleteLater()
+        self.style_buttons={}
+        for entry in entries:
+            key=entry['id']
+            control=button(entry['name'],'aiChoice')
+            control.setMinimumWidth(0)
+            control.setToolTip(entry['name'])
+            control.setCheckable(True)
+            control.setChecked(key==self.style_id)
+            control.clicked.connect(lambda checked=False,value=key:setattr(self,'style_id',value))
+            self.style_group.addButton(control)
+            self.style_buttons[key]=control
+        self._layout_styles()
+
+    def _layout_styles(self):
+        while self.styles_layout.count():
+            item=self.styles_layout.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+        keys=[key for key in self.style_buttons if key!='none']
+        capacity=2 if self._compact else 5
+        self._style_page=max(0,min(self._style_page,max(0,(len(keys)-1)//capacity)))
+        start=self._style_page*capacity
+        shown=keys[start:start+capacity]+['none']
+        for i,key in enumerate(shown):
+            control=self.style_buttons[key]
+            # Elide long custom names without increasing panel minimum width.
+            control.setText(control.fontMetrics().elidedText(control.toolTip(),QtCore.Qt.TextElideMode.ElideRight,85))
+            self.styles_layout.addWidget(control,i//3,i%3)
+            control.show()
+        self.style_previous.setEnabled(start>0)
+        self.style_next.setEnabled(start+capacity<len(keys))
+        self.style_previous.setVisible(len(keys)>capacity)
+        self.style_next.setVisible(len(keys)>capacity)
+
+    def _page_styles(self,delta):
+        self._style_page+=delta
+        self._layout_styles()
 
     def reload_settings(self):
         if not self.session_active:
@@ -368,6 +461,7 @@ class AIImageDialog(Modal):
         except Exception:
             self._set_status('无法读取AI设置', True)
             return
+        self._reload_styles()
         current = self._default_model()
         self.model.clear()
         for value in dict.fromkeys([self._settings.get('generation_model', ''), self._settings.get('refinement_model', '')]):
@@ -390,7 +484,10 @@ class AIImageDialog(Modal):
         self._render_references()
 
     def _set_status(self, text='', error=False):
-        self.status.setText(str(text)[:300])
+        self._status_text=str(text)[:300]
+        self.status.setToolTip(self._status_text)
+        self.status.setText(self.status.fontMetrics().elidedText(self._status_text,QtCore.Qt.TextElideMode.ElideRight,max(100,self.tools.width()-20)))
+        self.status.setVisible(bool(text))
         self.status.setObjectName('aiError' if error else 'aiStatus')
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
@@ -410,6 +507,7 @@ class AIImageDialog(Modal):
         for control in [self.prompt, self.model, self.ratio, self.choose_references_button,
                         *self.mode_buttons.values(), *self.style_buttons.values()]:
             control.setEnabled(not busy)
+        self._render_references()
         self._refresh_actions()
 
     def generate(self):
@@ -432,7 +530,7 @@ class AIImageDialog(Modal):
             if any(len(data) > MAX_IMAGE_BYTES for data in images) or sum(map(len, images)) > MAX_REQUEST_BYTES:
                 self._set_status('单图上限30MiB，合计上限96MiB', True)
                 return
-            prompt = build_prompt(self.mode, self.prompt.toPlainText(), config.get('style_prompts', {}).get(self.style_id, ''))
+            prompt = build_prompt(self.mode, self.prompt.toPlainText(), style_prompt(config,self.style_id))
             operation = self.client.generate(endpoint=config['api_endpoint'], api_key=self.settings_store.get_api_key(),
                                              model=model, prompt=prompt, images=images, ratio=self.ratio.currentData())
         except Exception:
@@ -554,29 +652,48 @@ class AIImageDialog(Modal):
         while self.refs_layout.count():
             item = self.refs_layout.takeAt(0)
             if item.widget():
+                item.widget().hide()
                 item.widget().deleteLater()
-        images = [None] + self.references
-        for index, ref in enumerate(images):
-            cell = QtWidgets.QWidget()
-            cell.setFixedSize(66, 82)
-            thumb = QtWidgets.QLabel(cell)
-            thumb.setGeometry(0, 3, 64, 56)
-            thumb.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            pixmap = self._original_pixmap if ref is None else QtGui.QPixmap.fromImage(ref.thumbnail)
-            thumb.setPixmap(pixmap.scaled(64, 56, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
-                                          QtCore.Qt.TransformationMode.SmoothTransformation))
-            if ref is None:
-                label = QtWidgets.QLabel('主参考图' if self.mode == 'reference' else '原图', cell)
-                label.setGeometry(0, 62, 66, 20)
-                label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-            else:
-                remove = button(name='aiRemove', glyph='close')
-                remove.setParent(cell)
-                remove.setGeometry(46, 0, 20, 20)
-                remove.setAccessibleName('移除参考图')
-                remove.clicked.connect(lambda checked=False, value=ref: self.remove_reference(value))
+        compact=getattr(self,'_compact',False)
+        height=40 if compact else 58
+        self.refs_canvas.setFixedHeight(height)
+        self._reference_page=max(0,min(self._reference_page,max(0,(len(self.references)-1)//2)))
+        primary=QtWidgets.QWidget()
+        primary.setFixedSize(44,height)
+        thumb=QtWidgets.QLabel(primary)
+        thumb.setGeometry(0,0,44,height-14)
+        thumb.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        thumb.setPixmap(self._original_pixmap.scaled(44,height-14,QtCore.Qt.AspectRatioMode.KeepAspectRatio,QtCore.Qt.TransformationMode.SmoothTransformation))
+        label=QtWidgets.QLabel('主参考图' if self.mode=='reference' else '原图',primary)
+        label.setStyleSheet('font-size:10px;color:#61748e;')
+        label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        label.setGeometry(0,height-14,44,14)
+        self.refs_layout.addWidget(primary)
+        start=self._reference_page*2
+        for ref in self.references[start:start+2]:
+            cell=_ReferenceCell(ref,self.remove_reference,height,self.busy)
             self.refs_layout.addWidget(cell)
-        self.refs_layout.addStretch()
+        if len(self.references)>2:
+            pager=QtWidgets.QWidget()
+            pager.setFixedWidth(18)
+            row=QtWidgets.QVBoxLayout(pager)
+            row.setContentsMargins(0,0,0,0)
+            row.setSpacing(0)
+            for delta,text,enabled in [(-1,'‹',start>0),(1,'›',start+2<len(self.references))]:
+                control=button(text,'minor',lambda checked=False,d=delta:self._page_references(d))
+                control.setEnabled(enabled)
+                row.addWidget(control)
+            self.refs_layout.addWidget(pager)
+        self.choose_references_button=button('+ 点击 / 拖入\nCtrl+V 粘贴','referencePicker',self.choose_references)
+        self.choose_references_button.setMinimumWidth(0)
+        self.choose_references_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
+        self.choose_references_button.setToolTip('点击、拖入或 Ctrl+V 粘贴额外参考图')
+        self.choose_references_button.setEnabled(not self.busy)
+        self.refs_layout.addWidget(self.choose_references_button,1)
+
+    def _page_references(self,delta):
+        self._reference_page+=delta
+        self._render_references()
 
     def remove_reference(self, reference):
         if self.busy:
@@ -624,6 +741,7 @@ class AIImageDialog(Modal):
             self._set_status('参考图合计不能超过96MiB', True)
             return
         self.references.append(ref)
+        self._reference_page=(len(self.references)-1)//2
         self._render_references()
 
     @staticmethod
@@ -739,6 +857,15 @@ class AIImageDialog(Modal):
         self.tools_scroll.setFixedWidth(max(0, self.panel.width() - 36) if self._narrow else 340)
         self.stage_panel.setVisible(not self._narrow or not expanded)
         self.ai_toggle.setText(('查看图片' if expanded else 'AI工具') if self._narrow else ('收起AI' if expanded else 'AI工具'))
+        compact=self.height()<600
+        changed=compact!=self._compact
+        self._compact=compact
+        self.tools_layout.setSpacing(3 if compact else 5)
+        self.tools_layout.setContentsMargins(6,4,6,4) if compact else self.tools_layout.setContentsMargins(8,8,8,8)
+        self.reference_label.setVisible(not compact)
+        if changed:
+            self._layout_styles()
+            self._render_references()
         self._update_stage_status()
 
     def resizeEvent(self, event):

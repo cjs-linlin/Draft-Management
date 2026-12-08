@@ -168,8 +168,8 @@ class ImageWidgetsTest(unittest.TestCase):
 
     def click(self, control):
         if self.dialog.tools.isAncestorOf(control):
-            self.dialog.tools_scroll.ensureWidgetVisible(control)
-            settle()
+            self.assertTrue(control.isVisible())
+            self.assertTrue(self.dialog.tools.rect().contains(QtCore.QRect(control.mapTo(self.dialog.tools,QtCore.QPoint()),control.size())))
         QtTest.QTest.mouseClick(control, QtCore.Qt.MouseButton.LeftButton)
         settle()
 
@@ -377,6 +377,8 @@ class ImageWidgetsTest(unittest.TestCase):
         self.assertEqual(len(self.dialog.references), 1)
         remove = next(control for control in self.dialog.refs_canvas.findChildren(QtWidgets.QPushButton)
                       if control.accessibleName() == '移除参考图')
+        APP.sendEvent(remove.parentWidget(), QtCore.QEvent(QtCore.QEvent.Type.Enter))
+        settle()
         self.click(remove)
         self.assertEqual(self.dialog.references, [])
         mime = QtCore.QMimeData()
@@ -537,7 +539,7 @@ class ImageWidgetsTest(unittest.TestCase):
     def test_desktop_and_narrow_screenshots_and_control_bounds(self):
         EVIDENCE.mkdir(exist_ok=True)
         self.complete()
-        self.assertEqual(self.dialog.tools_scroll.verticalScrollBar().maximum(), 0)
+        self.assertFalse(self.dialog.tools.findChildren(QtWidgets.QScrollArea))
         self.assertTrue(self.dialog.grab().save(str(EVIDENCE / 'ai-image-desktop.png')))
         for width, height in [(1000, 720), (700, 540), (540, 460)]:
             self.dialog.resize(width, height)
@@ -547,15 +549,14 @@ class ImageWidgetsTest(unittest.TestCase):
             self.assertLessEqual(self.dialog.panel.width(), width)
             self.assertLessEqual(self.dialog.panel.height(), height)
             for control in [self.dialog.ai_toggle, self.dialog.generate_button, self.dialog.model, self.dialog.ratio]:
-                self.dialog.tools_scroll.ensureWidgetVisible(control)
-                settle()
+                self.assertTrue(control.isVisible())
+                self.assertTrue(self.dialog.rect().contains(QtCore.QRect(control.mapTo(self.dialog,QtCore.QPoint()),control.size())))
                 rect = control.rect()
                 right = control.mapTo(self.dialog, rect.bottomRight()).x()
                 self.assertLess(right, width)
-            self.assertEqual(self.dialog.tools_scroll.verticalScrollBarPolicy(), QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.assertFalse(self.dialog.tools.findChildren(QtWidgets.QScrollArea))
             self.assertTrue(self.dialog.grab().save(str(EVIDENCE / f'ai-image-tools-{width}.png')))
-            self.dialog.tools_scroll.verticalScrollBar().setValue(0)
-            settle()
+
             self.assertTrue(self.dialog.grab().save(str(EVIDENCE / f'ai-image-tools-top-{width}.png')))
             self.dialog.ai_toggle.setChecked(False)
             settle()

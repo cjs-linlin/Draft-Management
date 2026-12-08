@@ -3,14 +3,19 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import uuid
 
 from PySide6 import QtCore, QtWidgets
 
 try:
-    from .app_settings import STYLE_PRESETS, RATIO_CHOICES, SettingsError
+    from .app_settings import RATIO_CHOICES, SettingsError
+    from .ai_config import style_entries
+    from .ui_controls import ComboBox, SegmentedChoice
     from .ui import Modal, button, HIDDEN_BAR
 except ImportError:
-    from app_settings import STYLE_PRESETS, RATIO_CHOICES, SettingsError
+    from app_settings import RATIO_CHOICES, SettingsError
+    from ai_config import style_entries
+    from ui_controls import ComboBox, SegmentedChoice
     from ui import Modal, button, HIDDEN_BAR
 
 
@@ -24,12 +29,18 @@ class SettingsDialog(Modal):
         self._probe = None
         self._clear_key = False
         self._style_id = None
+        self.styles = style_entries(self.values)[:-1]
+        self._style_page = 0
+        self._loading_style = False
         self.panel.setMaximumHeight(max(300, owner.height()-48))
         self.setObjectName('settingsOverlay')
         self.panel.setStyleSheet('''
-            QComboBox {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:7px;padding:7px;min-height:19px;}
-            QComboBox::drop-down {border:0;width:20px;}
-            QComboBox QAbstractItemView {background:white;selection-background-color:#e6eefc;color:#26364c;}
+            QLineEdit#field {padding:4px 7px;min-height:18px;}
+            QPushButton {padding:4px 8px;min-height:18px;}
+            QPushButton#aiChoice:checked {background:#e6eefc;color:#225287;border-color:#81a7d9;}
+            QListWidget {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:8px;outline:0;padding:3px;}
+            QListWidget::item {padding:5px;border:0;border-radius:5px;}
+            QListWidget::item:selected {background:#e6eefc;color:#225287;}
             QPlainTextEdit {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:8px;padding:8px;}
             QCheckBox {spacing:8px;padding:3px 0;}
             QPushButton#settingsNav {text-align:left;border:0;background:transparent;padding:10px 8px;}
@@ -37,19 +48,24 @@ class SettingsDialog(Modal):
             QLabel#settingsSection {font-weight:600;color:#354763;}
         ''')
         body = QtWidgets.QWidget()
-        body.setMinimumHeight(min(430, max(140, owner.height()-270)))
+        body.setMinimumHeight(0)
+        self.body = body
+        self.panel_layout.setContentsMargins(18,14,18,14)
+        self.panel_layout.setSpacing(10)
+        self.content.setSpacing(6)
+        self.layout().setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
         layout = QtWidgets.QHBoxLayout(body)
         layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(20)
+        layout.setSpacing(12)
         navigation = QtWidgets.QWidget()
-        navigation.setFixedWidth(124 if owner.width()<700 else 150)
+        navigation.setFixedWidth(112 if owner.width()<700 else 140)
         nav = QtWidgets.QVBoxLayout(navigation)
         nav.setContentsMargins(0,0,0,0)
         nav.setSpacing(5)
         self.navigation = {}
         self.stack = QtWidgets.QStackedWidget()
         self.stack.setMinimumWidth(0)
-        for index,(key,label) in enumerate((('storage','存储与导出'),('ai','AI 生图设置'),('general','常规与效率'))):
+        for index,(key,label) in enumerate((('storage','存储与导出'),('ai','AI 接口设置'),('styles','风格预设'),('general','常规与效率'))):
             control = button(label, 'settingsNav', lambda checked=False,i=index:self.select_section(i))
             control.setCheckable(True)
             nav.addWidget(control)
@@ -60,9 +76,11 @@ class SettingsDialog(Modal):
         self.content.addWidget(body,1)
         self._build_storage()
         self._build_ai()
+        self._build_styles()
         self._build_general()
         self.status = QtWidgets.QLabel()
-        self.status.setWordWrap(True)
+        self.status.setFixedHeight(20)
+        self.status.setMinimumWidth(0)
         self.status.setStyleSheet('color:#9c4141;')
         self.status.hide()
         self.content.addWidget(self.status)
@@ -74,19 +92,31 @@ class SettingsDialog(Modal):
             self.show_error(self.store.load_error)
 
     def _page(self):
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
-        scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         canvas = QtWidgets.QWidget(objectName='settingsPage')
         canvas.setStyleSheet('QWidget#settingsPage {background:white;}')
-        canvas.setMinimumWidth(0)
+        canvas.setMinimumSize(0, 0)
         layout = QtWidgets.QVBoxLayout(canvas)
-        layout.setContentsMargins(0,0,8,0)
-        layout.setSpacing(10)
-        scroll.setWidget(canvas)
-        self.stack.addWidget(scroll)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(6)
+        self.stack.addWidget(canvas)
         return layout
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.panel.setFixedSize(min(920, max(300, self.width()-48)), max(280, min(600, self.height()-48)))
+        if hasattr(self, 'style_list'):
+            self._render_style_list()
+
+    @staticmethod
+    def _field(label, control):
+        box=QtWidgets.QWidget()
+        box.setMinimumWidth(0)
+        layout=QtWidgets.QVBoxLayout(box)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(3)
+        layout.addWidget(QtWidgets.QLabel(label,objectName='settingsSection'))
+        layout.addWidget(control)
+        return box
 
     @staticmethod
     def _label(layout, text):
@@ -103,7 +133,7 @@ class SettingsDialog(Modal):
 
     @staticmethod
     def _combo(options, value):
-        widget=QtWidgets.QComboBox()
+        widget=ComboBox()
         widget.setMinimumWidth(0)
         for key,label in options:
             widget.addItem(label,key)
@@ -113,16 +143,15 @@ class SettingsDialog(Modal):
 
     def _build_storage(self):
         page=self._page()
-        self._label(page,'数据保存目录')
         self.root_path=self._line()
         self.root_path.setReadOnly(True)
         self.refresh_binding()
-        page.addWidget(self.root_path)
+        page.addWidget(self._field('数据保存目录',self.root_path))
         controls=QtWidgets.QHBoxLayout()
         self.change_root_button=button('更换目录',callback=self.choose_root)
-        controls.addWidget(self.change_root_button)
         self.unlink_button=button('解除绑定',callback=self.unlink_root)
         self.unlink_button.setEnabled(bool(self.owner.store.binding))
+        controls.addWidget(self.change_root_button)
         controls.addWidget(self.unlink_button)
         controls.addStretch()
         page.addLayout(controls)
@@ -145,8 +174,12 @@ class SettingsDialog(Modal):
         self.absolute_paths.setChecked(self.values['description_include_absolute_paths'])
         self.grouped=QtWidgets.QCheckBox('按分组排版')
         self.grouped.setChecked(self.values['description_grouped'])
-        page.addWidget(self.absolute_paths)
-        page.addWidget(self.grouped)
+        options=QtWidgets.QHBoxLayout()
+        options.setSpacing(6)
+        options.addWidget(self.absolute_paths)
+        options.addWidget(self.grouped)
+        options.addStretch()
+        page.addLayout(options)
         page.addWidget(button('导出说明文档',callback=self.owner.export_index),alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
         page.addStretch()
 
@@ -154,48 +187,156 @@ class SettingsDialog(Modal):
         page=self._page()
         self._label(page,'火山方舟 API Key')
         key_row=QtWidgets.QHBoxLayout()
+        key_row.setSpacing(5)
         self.api_key=self._line(placeholder='已保存' if self.store.has_api_key() else '输入 API Key')
         self.api_key.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.api_key.setMaxLength(4096)
         self.api_key.textEdited.connect(lambda _:setattr(self,'_clear_key',False))
         key_row.addWidget(self.api_key,1)
+        self.probe_button=button('测试连接',callback=self.test_connection)
+        key_row.addWidget(self.probe_button)
         key_row.addWidget(button('清除',callback=self.clear_api_key))
         page.addLayout(key_row)
-        self._label(page,'Endpoint')
         self.endpoint=self._line(self.values['api_endpoint'])
-        page.addWidget(self.endpoint)
-        self._label(page,'默认生图模型')
+        page.addWidget(self._field('Endpoint',self.endpoint))
         self.model=self._line(self.values['generation_model'])
-        page.addWidget(self.model)
-        self._label(page,'精修模型')
-        self.refinement_model=self._line(self.values['refinement_model'],'可选')
-        page.addWidget(self.refinement_model)
-        connection=QtWidgets.QHBoxLayout()
-        self.probe_button=button('测试连接',callback=self.test_connection)
-        connection.addWidget(self.probe_button)
-        self.probe_status=QtWidgets.QLabel()
-        self.probe_status.setWordWrap(True)
-        connection.addWidget(self.probe_status,1)
-        page.addLayout(connection)
-        self._label(page,'生成与保存')
+        self.refinement_model=self._line(self.values['refinement_model'],'留空使用默认模型')
+        models=QtWidgets.QHBoxLayout()
+        models.setSpacing(10)
+        models.addWidget(self._field('默认生图模型',self.model),1)
+        models.addWidget(self._field('精修模型（可选）',self.refinement_model),1)
+        page.addLayout(models)
+        choices=QtWidgets.QHBoxLayout()
+        choices.setSpacing(10)
         self.ratio=self._combo(RATIO_CHOICES,self.values['default_ratio'])
-        page.addWidget(self.ratio)
-        self.beautify_save=self._combo((('new','存为新图'),('overwrite','覆盖原图')),self.values['default_beautify_save'])
-        page.addWidget(self.beautify_save)
-        self._label(page,'风格预设')
-        self.style_selector=QtWidgets.QComboBox()
-        for key,label,_ in STYLE_PRESETS:
-            self.style_selector.addItem(label,key)
-        page.addWidget(self.style_selector)
-        self.style_editor=QtWidgets.QPlainTextEdit()
-        self.style_editor.setMaximumBlockCount(100)
-        self.style_editor.setMinimumHeight(94)
-        self.style_editor.setMaximumHeight(150)
-        self.style_editor.setVerticalScrollBarPolicy(HIDDEN_BAR)
-        page.addWidget(self.style_editor)
-        self.style_selector.currentIndexChanged.connect(self.change_style)
-        self.change_style()
+        self.beautify_save=SegmentedChoice((('new','存为新图'),('overwrite','覆盖原图')),self.values['default_beautify_save'])
+        choices.addWidget(self._field('默认比例',self.ratio),1)
+        choices.addWidget(self._field('美化默认保存',self.beautify_save),1)
+        page.addLayout(choices)
+        self.probe_status=QtWidgets.QLabel()
+        self.probe_status.setMinimumWidth(0)
+        self.probe_status.setFixedHeight(20)
+        self.probe_status.setStyleSheet('color:#61748e;')
+        page.addWidget(self.probe_status)
         page.addStretch()
+
+    def _build_styles(self):
+        page=self._page()
+        columns=QtWidgets.QHBoxLayout()
+        columns.setSpacing(12)
+        left=QtWidgets.QWidget()
+        left.setMinimumWidth(95)
+        left.setMaximumWidth(180)
+        items=QtWidgets.QVBoxLayout(left)
+        items.setContentsMargins(0,0,0,0)
+        items.setSpacing(5)
+        self.style_list=QtWidgets.QListWidget()
+        self.style_list.setMinimumSize(0,0)
+        self.style_list.setVerticalScrollBarPolicy(HIDDEN_BAR)
+        self.style_list.setHorizontalScrollBarPolicy(HIDDEN_BAR)
+        self.style_list.currentItemChanged.connect(self.change_style)
+        items.addWidget(self.style_list,1)
+        self.add_style_button=button('+ 新增风格',callback=self.add_style)
+        items.addWidget(self.add_style_button)
+        actions=QtWidgets.QHBoxLayout()
+        actions.setSpacing(3)
+        self.style_previous=button('‹',callback=lambda:self._page_styles(-1))
+        self.style_next=button('›',callback=lambda:self._page_styles(1))
+        self.delete_style_button=button('删除',callback=self.delete_style)
+        actions.addWidget(self.style_previous)
+        actions.addWidget(self.style_next)
+        actions.addWidget(self.delete_style_button,1)
+        items.addLayout(actions)
+        columns.addWidget(left,1)
+        right=QtWidgets.QVBoxLayout()
+        right.setSpacing(5)
+        self.style_name=self._line()
+        self.style_name.setMaxLength(200)
+        self.style_name.textEdited.connect(self._rename_selected)
+        right.addWidget(self._field('风格名称',self.style_name))
+        self._label(right,'提示词模板')
+        self.style_editor=QtWidgets.QPlainTextEdit()
+        self.style_editor.setMinimumSize(0,30)
+        self.style_editor.setVerticalScrollBarPolicy(HIDDEN_BAR)
+        self.style_editor.setHorizontalScrollBarPolicy(HIDDEN_BAR)
+        right.addWidget(self.style_editor,1)
+        columns.addLayout(right,2)
+        page.addLayout(columns,1)
+        self._render_style_list()
+
+    def _rename_selected(self, name):
+        current=self.style_list.currentItem()
+        if current and self._style_id!='none':
+            current.setText(name or '未命名风格')
+            current.setToolTip(name)
+
+    def _flush_style(self):
+        if self._style_id and self._style_id!='none':
+            item=next((v for v in self.styles if v['id']==self._style_id),None)
+            if item is not None:
+                item['name']=self.style_name.text()
+                item['prompt']=self.style_editor.toPlainText()
+
+    def _style_capacity(self):
+        return max(1, self.style_list.viewport().height()//30)
+
+    def _render_style_list(self, select=None):
+        self._flush_style()
+        entries=self.styles+[{'id':'none','name':'无','prompt':''}]
+        capacity=self._style_capacity()
+        if select:
+            index=next((i for i,v in enumerate(entries) if v['id']==select),0)
+            self._style_page=index//capacity
+        self._style_page=min(self._style_page,(len(entries)-1)//capacity)
+        self._loading_style=True
+        self.style_list.clear()
+        start=self._style_page*capacity
+        for entry in entries[start:start+capacity]:
+            item=QtWidgets.QListWidgetItem(entry['name'] or '未命名风格')
+            item.setData(QtCore.Qt.ItemDataRole.UserRole,entry['id'])
+            item.setToolTip(entry['name'])
+            item.setSizeHint(QtCore.QSize(0,30))
+            self.style_list.addItem(item)
+        self._loading_style=False
+        chosen=next((i for i in range(self.style_list.count()) if self.style_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)==(select or self._style_id)),0)
+        self._style_id=None
+        self.style_list.setCurrentRow(chosen)
+        self.style_previous.setEnabled(start>0)
+        self.style_next.setEnabled(start+capacity<len(entries))
+
+    def _page_styles(self, delta):
+        self._flush_style()
+        self._style_page+=delta
+        self._render_style_list()
+
+    def add_style(self):
+        modal=Modal(self,'新增风格',360)
+        field=self._line(placeholder='风格名称')
+        modal.content.addWidget(field)
+        error=QtWidgets.QLabel()
+        modal.content.addWidget(error)
+        def create():
+            name=field.text().strip()
+            if not name:
+                error.setText('请填写风格名称。')
+                return
+            self._flush_style()
+            key=uuid.uuid4().hex
+            self.styles.append({'id':key,'name':name,'prompt':''})
+            self._render_style_list(select=key)
+            modal.accept()
+            self.style_editor.setFocus()
+        modal.footer.addWidget(button('取消',callback=modal.reject))
+        modal.footer.addWidget(button('新增','primary',create))
+        modal.open()
+        field.setFocus()
+        self._new_style_dialog=modal
+
+    def delete_style(self):
+        if self._style_id and self._style_id!='none':
+            self.styles[:]=[v for v in self.styles if v['id']!=self._style_id]
+            self._style_id=None
+            self._render_style_list()
 
     def _build_general(self):
         page=self._page()
@@ -217,11 +358,18 @@ class SettingsDialog(Modal):
             control.setChecked(i==index)
 
     def change_style(self,*_):
-        if self._style_id is not None:
-            self.values['style_prompts'][self._style_id]=self.style_editor.toPlainText()
-        self._style_id=self.style_selector.currentData()
-        self.style_editor.setPlainText(self.values['style_prompts'][self._style_id])
-        self.style_editor.setReadOnly(self._style_id=='none')
+        if self._loading_style:
+            return
+        self._flush_style()
+        current=self.style_list.currentItem()
+        self._style_id=current.data(QtCore.Qt.ItemDataRole.UserRole) if current else 'none'
+        entry=next((v for v in self.styles if v['id']==self._style_id),{'name':'无','prompt':''})
+        self.style_name.setText(entry['name'])
+        self.style_editor.setPlainText(entry['prompt'])
+        locked=self._style_id=='none'
+        self.style_name.setReadOnly(locked)
+        self.style_editor.setReadOnly(locked)
+        self.delete_style_button.setEnabled(not locked)
 
     def clear_api_key(self):
         self._clear_key=True
@@ -255,7 +403,8 @@ class SettingsDialog(Modal):
 
     def show_status(self,message,error=False):
         self.status.setStyleSheet('color:#9c4141;' if error else 'color:#547398;')
-        self.status.setText(str(message))
+        self.status.setToolTip(str(message))
+        self.status.setText(self.status.fontMetrics().elidedText(str(message),QtCore.Qt.TextElideMode.ElideRight,self.stack.width()))
         self.status.show()
 
     def test_connection(self):
@@ -288,7 +437,7 @@ class SettingsDialog(Modal):
             self.probe_status.setText('无法检测，请检查配置。')
 
     def save(self):
-        self.change_style()
+        self._flush_style()
         changes={
             'export_directory':self.export_path.text().strip(),
             'description_include_absolute_paths':self.absolute_paths.isChecked(),
@@ -300,7 +449,7 @@ class SettingsDialog(Modal):
             'refinement_model':self.refinement_model.text().strip(),
             'default_ratio':self.ratio.currentData(),
             'default_beautify_save':self.beautify_save.currentData(),
-            'style_prompts':self.values['style_prompts'],
+            'styles':self.styles,
         }
         key=self.api_key.text().strip() or ('' if self._clear_key else None)
         try:

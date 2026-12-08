@@ -102,12 +102,16 @@ class AIIntegration(unittest.TestCase):
         for width,height in ((1280,752),(540,460)):
             self.window.resize(width,height);settle()
             dialog=self.window.show_settings()
-            for section in ('storage','ai','general'):
+            for section in ('storage','ai','styles','general'):
                 dialog.select_section(tuple(dialog.navigation).index(section));settle()
                 rect=dialog.panel.geometry()
                 self.assertGreaterEqual(rect.left(),0)
                 self.assertLessEqual(rect.bottom(),dialog.height())
                 self.assertLessEqual(rect.right(),dialog.width())
+                self.assertFalse(dialog.stack.findChildren(QtWidgets.QScrollArea))
+                for control in dialog.stack.currentWidget().findChildren(QtWidgets.QWidget):
+                    if control.isVisible() and not control.isWindow():
+                        self.assertTrue(dialog.stack.currentWidget().rect().contains(QtCore.QRect(control.mapTo(dialog.stack.currentWidget(),QtCore.QPoint()),control.size())),f'{section}: {type(control).__name__} {control.geometry()}')
                 self.assertTrue(dialog.grab().save(str(EVIDENCE/f'settings-final-{section}-{width}.png')))
             dialog.model.setText('not-saved')
             dialog.reject();settle()
