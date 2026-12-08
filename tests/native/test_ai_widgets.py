@@ -124,6 +124,18 @@ class FakeClient:
 
 
 class ImageWidgetsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A real, poorly compressible permitted-size fixture. This preparation is
+        # outside UI timing; both product paths must process these actual pixels.
+        raw = os.urandom(3072 * 3072 * 3)
+        cls.noise_image = QtGui.QImage(raw, 3072, 3072, 3072 * 3, QtGui.QImage.Format.Format_RGB888).copy()
+        buffer = QtCore.QBuffer()
+        buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+        cls.noise_image.save(buffer, 'PNG')
+        cls.noise_png = bytes(buffer.data())
+        assert 27 * 1024 * 1024 < len(cls.noise_png) < 30 * 1024 * 1024
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='draftbox-ai-widgets-')
         self.owner = QtWidgets.QWidget()
@@ -169,6 +181,9 @@ class ImageWidgetsTest(unittest.TestCase):
         self.assertFalse(self.dialog.busy)
         return result
 
+    def wait_references(self):
+        settle(lambda: not self.dialog._reference_jobs, timeout=10)
+
     def test_modes_styles_defaults_and_frozen_request(self):
         self.assertEqual(len(self.dialog.style_buttons), 6)
         self.assertEqual(self.dialog.ratio.currentData(), 'original')
@@ -178,6 +193,7 @@ class ImageWidgetsTest(unittest.TestCase):
         QtTest.QTest.keyClicks(self.dialog.prompt, 'specific composition')
         self.mime = image_mime(image_bytes('#bcb3cc'))
         self.dialog.prompt.insertFromMimeData(self.mime)
+        self.wait_references()
         self.click(self.dialog.generate_button)
         request = self.client.requests[-1]
         self.assertEqual(request['images'][0], self.original)
@@ -279,9 +295,11 @@ class ImageWidgetsTest(unittest.TestCase):
             APP.sendEvent(control, override)
             self.assertTrue(override.isAccepted())
             QtTest.QTest.keyClick(control, QtCore.Qt.Key.Key_V, QtCore.Qt.KeyboardModifier.ControlModifier)
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 4)
         self.mime = image_mime(image_bytes('#facade'))
         QtTest.QTest.keyClick(self.dialog.prompt, QtCore.Qt.Key.Key_Insert, QtCore.Qt.KeyboardModifier.ShiftModifier)
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 5)
         self.assertEqual(underlying, [])
         self.assertEqual(self.dialog.prompt.toPlainText(), '')
@@ -299,7 +317,7 @@ class ImageWidgetsTest(unittest.TestCase):
         # Triggering the actual menu QAction exercises the right-click path.
         paste.trigger()
         menu.close()
-        settle()
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 1)
         self.assertTrue(self.dialog.tools_scroll.isVisible())
         self.assertEqual(self.dialog.prompt.toPlainText(), text.text())
@@ -319,7 +337,7 @@ class ImageWidgetsTest(unittest.TestCase):
         self.assertIsInstance(menu, QtWidgets.QMenu)
         next(action for action in menu.actions() if action.text() == '粘贴').trigger()
         menu.close()
-        settle()
+        self.wait_references()
         self.assertEqual(self.dialog.prompt.toPlainText(), '普通粘贴')
         self.mime = image_mime(self.generated)
         edit = self.dialog.model.lineEdit()
@@ -330,7 +348,7 @@ class ImageWidgetsTest(unittest.TestCase):
         menu = APP.activePopupWidget()
         next(action for action in menu.actions() if action.text() == '粘贴').trigger()
         menu.close()
-        settle()
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 1)
 
     def test_request_target_freezes_and_narrow_save_error_remains_visible(self):
@@ -376,6 +394,7 @@ class ImageWidgetsTest(unittest.TestCase):
         invalid = QtCore.QMimeData()
         invalid.setData('image/png', b'not-an-image')
         self.assertTrue(self.dialog.add_reference_mime(invalid))
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 1)
         self.assertIn('无效', self.dialog.status.text())
 
@@ -399,6 +418,7 @@ class ImageWidgetsTest(unittest.TestCase):
     def test_reference_limits_and_worker_close(self):
         for index in range(MAX_EXTRA_REFERENCES):
             self.dialog.add_reference_mime(image_mime(image_bytes('#%06x' % (index + 1))))
+        self.wait_references()
         self.assertEqual(len(self.dialog.references), 13)
         self.dialog.add_reference_mime(image_mime(image_bytes('#ffffff')))
         self.assertEqual(len(self.dialog.references), 13)
@@ -412,6 +432,107 @@ class ImageWidgetsTest(unittest.TestCase):
         self.assertFalse(self.dialog.session_active)
         self.assertEqual(self.dialog.references, [])
         self.assertFalse(self.dialog._reference_jobs)
+
+    def test_url_text_keyboard_context_and_insert_mime_stay_in_editors(self):
+        url = 'https://example.invalid/reference-description'
+        self.mime.setUrls([QtCore.QUrl(url)])
+        self.mime.setText(url)
+        underlying = []
+        shortcut = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Paste, self.owner)
+        shortcut.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
+        shortcut.activated.connect(lambda: underlying.append(True))
+        self.assertFalse(self.dialog._has_media(self.mime))
+        for editor in (self.dialog.prompt, self.dialog.model.lineEdit()):
+            for key, modifiers in [(QtCore.Qt.Key.Key_V, QtCore.Qt.KeyboardModifier.ControlModifier),
+                                   (QtCore.Qt.Key.Key_Insert, QtCore.Qt.KeyboardModifier.ShiftModifier)]:
+                editor.clear()
+                editor.setFocus()
+                QtTest.QTest.keyClick(editor, key, modifiers)
+                settle()
+                actual = editor.toPlainText() if isinstance(editor, QtWidgets.QTextEdit) else editor.text()
+                self.assertEqual(actual, url)
+            editor.clear()
+            menu = self.dialog._paste_menu(editor, editor.mapToGlobal(QtCore.QPoint()))
+            next(action for action in menu.actions() if action.text() == '粘贴').trigger()
+            menu.close()
+            settle()
+            actual = editor.toPlainText() if isinstance(editor, QtWidgets.QTextEdit) else editor.text()
+            self.assertEqual(actual, url)
+        self.dialog.prompt.clear()
+        self.dialog.prompt.insertFromMimeData(self.mime)
+        self.assertEqual(self.dialog.prompt.toPlainText(), url)
+        self.assertEqual(self.dialog.references, [])
+        self.assertEqual(self.dialog._reference_jobs, {})
+        self.assertEqual(underlying, [])
+
+    def test_large_qimage_snapshot_encodes_offscreen_without_blocking_heartbeat(self):
+        image = QtGui.QImage(self.noise_image)
+        expected = image.pixelColor(1500, 1500)
+        self.mime.setImageData(image)
+        beats = [time.perf_counter()]
+        timer = QtCore.QTimer()
+        timer.setInterval(10)
+        timer.timeout.connect(lambda: beats.append(time.perf_counter()))
+        timer.start()
+        start = time.perf_counter()
+        self.assertTrue(self.dialog.add_reference_mime(self.mime))
+        dispatch = time.perf_counter() - start
+        self.assertLess(dispatch, .3, f'GUI snapshot took {dispatch:.3f}s')
+        # Changes to the MIME/source cannot alter the detached worker snapshot.
+        image.fill(QtGui.QColor('red'))
+        self.mime.clear()
+        self.wait_references()
+        timer.stop()
+        self.assertGreater(len(beats), 5)
+        self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), .3)
+        self.assertEqual(len(self.dialog.references), 1)
+        result = self.dialog.references[0]
+        self.assertLess(len(result.data), 30 * 1024 * 1024)
+        self.assertEqual(QtGui.QImage.fromData(result.data).pixelColor(1500, 1500), expected)
+        self.assertLessEqual(result.thumbnail.width(), 128)
+        # Duplicate detection still works after both asynchronously encoded results.
+        self.mime.setImageData(self.noise_image)
+        self.dialog.add_reference_mime(self.mime)
+        self.wait_references()
+        self.assertEqual(len(self.dialog.references), 1)
+
+    def test_large_qimage_close_timer_and_destroy_while_real_encoding_runs(self):
+        self.mime.setImageData(self.noise_image)
+        self.dialog.add_reference_mime(self.mime)
+        worker = next(iter(self.dialog._reference_jobs.values()))
+        settle(lambda: worker.started.is_set())
+        self.assertFalse(worker.finished.is_set(), 'must close during real PNG encoding')
+        started = time.perf_counter()
+        closed = []
+        def close():
+            self.dialog.reject()
+            closed.append(time.perf_counter() - started)
+        QtCore.QTimer.singleShot(0, close)
+        settle(lambda: bool(closed))
+        self.assertLess(closed[0], .3, f'0ms close timer delayed {closed[0]:.3f}s')
+        self.assertTrue(worker.cancelled.is_set())
+        self.dialog.preview.deleteLater()
+        self.dialog.tools.deleteLater()
+        APP.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        settle(lambda: worker.finished.is_set(), timeout=10)
+        APP.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertEqual(self.dialog.references, [])
+        self.assertFalse(self.dialog._reference_jobs)
+
+    def test_large_encoded_mime_decodes_off_thread_and_cancels_without_late_append(self):
+        self.mime.setData('image/png', self.noise_png)
+        start = time.perf_counter()
+        self.dialog.add_reference_mime(self.mime)
+        self.assertLess(time.perf_counter() - start, .3)
+        worker = next(iter(self.dialog._reference_jobs.values()))
+        settle(lambda: worker.started.is_set())
+        self.assertFalse(worker.finished.is_set(), 'must cancel during actual image decoding')
+        self.dialog.reject()
+        self.dialog.preview.deleteLater()
+        APP.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        settle(lambda: worker.finished.is_set(), timeout=10)
+        APP.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+        self.assertEqual(self.dialog.references, [])
 
     def test_desktop_and_narrow_screenshots_and_control_bounds(self):
         EVIDENCE.mkdir(exist_ok=True)

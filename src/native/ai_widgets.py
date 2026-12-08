@@ -23,6 +23,8 @@ MAX_REQUEST_BYTES = 96 * 1024 * 1024
 MAX_EXTRA_REFERENCES = 13
 MAX_PIXELS = 64_000_000
 HIDDEN_BAR = QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+IMAGE_SUFFIXES = {'.' + bytes(value).decode('ascii').lower()
+                  for value in QtGui.QImageReader.supportedImageFormats()}
 
 AI_STYLE = '''
 QFrame#aiStage {background:#edf1f7;border:1px solid #dce3ed;border-radius:11px;}
@@ -68,31 +70,55 @@ class _ReferenceSignals(QtCore.QObject):
 
 
 class _ReferenceLoader(QtCore.QRunnable):
-    """No widget/owner reference; cancellation never waits for disk decoding."""
-    def __init__(self, token, path):
+    """Own immutable inputs only; closing never waits for encoding or decoding."""
+    def __init__(self, token, *, path=None, image=None, data=None):
         super().__init__()
-        self.token, self.path = token, Path(path)
+        self.token = token
+        self.path = Path(path) if path is not None else None
+        self.image, self.data = image, data
         self.cancelled = threading.Event()
+        self.started = threading.Event()
+        self.finished = threading.Event()
         self.signals = _ReferenceSignals()
 
     def run(self):
         result = {'token': self.token}
         try:
-            if self.path.stat().st_size > MAX_IMAGE_BYTES:
-                raise ValueError('单张参考图不能超过30MiB')
-            with self.path.open('rb') as handle:
-                data = handle.read(MAX_IMAGE_BYTES + 1)
+            if self.cancelled.is_set():
+                return
+            self.started.set()
+            if self.path is not None:
+                if self.path.stat().st_size > MAX_IMAGE_BYTES:
+                    raise ValueError('单张参考图不能超过30MiB')
+                with self.path.open('rb') as handle:
+                    data = handle.read(MAX_IMAGE_BYTES + 1)
+            elif self.image is not None:
+                buffer = QtCore.QBuffer()
+                buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+                if not self.image.save(buffer, 'PNG'):
+                    raise ValueError('无法读取参考图')
+                if self.cancelled.is_set():
+                    return
+                data = bytes(buffer.data())
+            else:
+                data = self.data
             if self.cancelled.is_set():
                 return
             if len(data) > MAX_IMAGE_BYTES:
                 raise ValueError('单张参考图不能超过30MiB')
-            result['reference'] = _Reference(data, _decode(data, QtCore.QSize(128, 128)))
+            thumbnail = (self.image.scaled(128, 128, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                                           QtCore.Qt.TransformationMode.SmoothTransformation)
+                         if self.image is not None else _decode(data, QtCore.QSize(128, 128)))
+            result['reference'] = _Reference(data, thumbnail)
         except ValueError as exc:
             result['error'] = str(exc)
-        except OSError:
+        except (OSError, TypeError):
             result['error'] = '无法读取参考图'
-        if not self.cancelled.is_set():
-            self.signals.completed.emit(result)
+        finally:
+            self.image = self.data = None
+            if not self.cancelled.is_set() and ('reference' in result or 'error' in result):
+                self.signals.completed.emit(result)
+            self.finished.set()
 
 
 class _ImageStage(QtWidgets.QWidget):
@@ -571,11 +597,14 @@ class AIImageDialog(Modal):
             if len(self.references) + len(self._reference_jobs) >= MAX_EXTRA_REFERENCES:
                 self._set_status('最多添加13张额外参考图', True)
                 break
-            self._next_reference_token += 1
-            worker = _ReferenceLoader(self._next_reference_token, path)
-            self._reference_jobs[worker.token] = worker
-            worker.signals.completed.connect(self._reference_ready)
-            QtCore.QThreadPool.globalInstance().start(worker)
+            self._start_reference_job(path=path)
+
+    def _start_reference_job(self, **source):
+        self._next_reference_token += 1
+        worker = _ReferenceLoader(self._next_reference_token, **source)
+        self._reference_jobs[worker.token] = worker
+        worker.signals.completed.connect(self._reference_ready)
+        QtCore.QThreadPool.globalInstance().start(worker)
 
     @QtCore.Slot(object)
     def _reference_ready(self, result):
@@ -598,9 +627,15 @@ class AIImageDialog(Modal):
         self._render_references()
 
     @staticmethod
+    def _image_paths(source):
+        return [url.toLocalFile() for url in source.urls()
+                if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in IMAGE_SUFFIXES]
+
+    @staticmethod
     def _has_media(source):
-        return source is not None and (source.hasImage() or source.hasUrls() or
-                                       any(value.startswith('image/') for value in source.formats()))
+        return source is not None and (source.hasImage() or
+                                       any(value.startswith('image/') for value in source.formats()) or
+                                       bool(AIImageDialog._image_paths(source)))
 
     def add_reference_mime(self, source):
         """Consume image MIME, including invalid images; never forward it to the board."""
@@ -610,12 +645,9 @@ class AIImageDialog(Modal):
         if self.busy:
             self._set_status('生成期间不能更改参考图')
             return True
-        if source.hasUrls():
-            paths = [url.toLocalFile() for url in source.urls() if url.isLocalFile()]
-            if paths:
-                self.add_reference_paths(paths)
-            else:
-                self._set_status('仅支持本地参考图', True)
+        paths = self._image_paths(source)
+        if paths and not source.hasImage() and not any(value.startswith('image/') for value in source.formats()):
+            self.add_reference_paths(paths)
             return True
         if len(self.references) + len(self._reference_jobs) >= MAX_EXTRA_REFERENCES:
             self._set_status('最多添加13张额外参考图', True)
@@ -627,16 +659,14 @@ class AIImageDialog(Modal):
                     image = image.toImage()
                 if not isinstance(image, QtGui.QImage) or image.isNull() or image.width() * image.height() > MAX_PIXELS:
                     raise ValueError('图片尺寸过大或格式无效')
-                buffer = QtCore.QBuffer()
-                buffer.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
-                if not image.save(buffer, 'PNG'):
-                    raise ValueError('无法读取图片')
-                data = bytes(buffer.data())
+                # Deep-copy once on the GUI thread: a clipboard QImage may wrap
+                # externally owned pixels. All compression/scaling is off-thread.
+                self._start_reference_job(image=image.copy())
             else:
-                data = bytes(source.data(next(value for value in source.formats() if value.startswith('image/'))))
-            if len(data) > MAX_IMAGE_BYTES:
-                raise ValueError('单张参考图不能超过30MiB')
-            self._append_reference(_Reference(data, _decode(data, QtCore.QSize(128, 128))))
+                raw = source.data(next(value for value in source.formats() if value.startswith('image/')))
+                if raw.size() > MAX_IMAGE_BYTES:
+                    raise ValueError('单张参考图不能超过30MiB')
+                self._start_reference_job(data=bytes(raw))
         except (ValueError, TypeError):
             self._set_status('参考图格式无效或超过30MiB', True)
         return True
@@ -653,6 +683,13 @@ class AIImageDialog(Modal):
                 editor.insertPlainText(source.text())
             elif isinstance(editor, QtWidgets.QLineEdit):
                 editor.insert(source.text())
+
+    def _text_editor(self, widget):
+        while widget is not None and widget is not self:
+            if isinstance(widget, (QtWidgets.QTextEdit, QtWidgets.QLineEdit)):
+                return widget
+            widget = widget.parentWidget()
+        return None
 
     def _paste_menu(self, editor, position):
         menu = QtWidgets.QMenu(self)
@@ -676,12 +713,13 @@ class AIImageDialog(Modal):
             paste = event.matches(QtGui.QKeySequence.StandardKey.Paste) or (
                 event.key() == QtCore.Qt.Key.Key_Insert and event.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
             if paste:
-                source = self._clipboard_mime_data()
-                if self._has_media(source):
-                    event.accept()
-                    if kind == QtCore.QEvent.Type.KeyPress:
-                        self.add_reference_mime(source)
-                    return True
+                # Reserve all paste shortcuts while this preview owns focus.
+                # Text is inserted into the focused editor; URL text cannot
+                # activate a MainWindow media shortcut or be mistaken for an image.
+                event.accept()
+                if kind == QtCore.QEvent.Type.KeyPress:
+                    self._paste(self._text_editor(watched))
+                return True
         elif kind in (QtCore.QEvent.Type.DragEnter, QtCore.QEvent.Type.DragMove, QtCore.QEvent.Type.Drop):
             if self._has_media(event.mimeData()):
                 event.acceptProposedAction()
@@ -690,14 +728,7 @@ class AIImageDialog(Modal):
                 return True
         elif kind == QtCore.QEvent.Type.ContextMenu and not isinstance(watched, (_PromptEdit, _ModelEdit)):
             # QTextEdit dispatches context menus to its viewport first.
-            editor = watched
-            while editor is not self and not isinstance(editor, (QtWidgets.QTextEdit, QtWidgets.QLineEdit)):
-                editor = editor.parentWidget()
-                if editor is None:
-                    break
-            if not isinstance(editor, (QtWidgets.QTextEdit, QtWidgets.QLineEdit)):
-                editor = None
-            self._paste_menu(editor, event.globalPos())
+            self._paste_menu(self._text_editor(watched), event.globalPos())
             return True
         return super().eventFilter(watched, event)
 
