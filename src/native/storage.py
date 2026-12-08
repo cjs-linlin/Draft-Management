@@ -1,0 +1,981 @@
+"""Transactional native draft storage and a conservative legacy-folder mirror.
+
+SQLite is authoritative. Immutable, content-addressed assets are completed before
+their references are committed. Folder mirroring only consumes a committed
+snapshot; slow copies never hold the database/state lock.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import stat
+import tempfile
+import threading
+import uuid
+import zipfile
+
+
+DISK_ROOT = "草稿箱文件"
+DISK_MANIFEST = "草稿箱目录.json"
+AI_INDEX = "目录说明.json"
+DISK_FORMAT = "draftbox-files-v1"
+PACKAGE_FORMAT = "draftbox-migration-v1"
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
+MAX_ASSET_BYTES = 8 * 1024**3
+MAX_TOTAL_BYTES = 32 * 1024**3
+MAX_ENTRIES = 100_000
+CHUNK = 1024 * 1024
+ROOT_ID = re.compile(r"^[A-Za-z0-9-]{8,80}$")
+HASH = re.compile(r"^[0-9a-f]{64}$")
+_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.I)
+
+
+class StorageError(RuntimeError):
+    pass
+
+
+class ValidationError(StorageError, ValueError):
+    pass
+
+
+def _json(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def _read_json(data: bytes):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValidationError("JSON 包含重复字段")
+            result[key] = value
+        return result
+    try:
+        return json.loads(data.decode("utf-8"), object_pairs_hook=pairs,
+                          parse_constant=lambda x: (_ for _ in ()).throw(ValueError(x)))
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise ValidationError("JSON 格式无效") from exc
+
+
+def _number(value) -> bool:
+    return (type(value) in (int, float) and math.isfinite(value)
+            and 0 <= value <= 2**53 - 1)
+
+
+def validate_state(state: dict) -> dict[str, dict]:
+    """Validate without repairing identities, selection, ordering or card borders."""
+    if not isinstance(state, dict) or type(state.get("version")) is not int or state["version"] != 1:
+        raise ValidationError("不支持的草稿版本")
+    categories = state.get("categories")
+    if not isinstance(categories, list) or not categories:
+        raise ValidationError("至少保留一个分类")
+    identities, media = set(), {}
+
+    def identity(item):
+        value = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(value, str) or not value or len(value) > 256 or value in identities:
+            raise ValidationError("草稿 ID 无效或重复")
+        identities.add(value)
+        if len(identities) > MAX_ENTRIES:
+            raise ValidationError("草稿项目过多")
+        return value
+
+    category_ids = set()
+    for category in categories:
+        category_ids.add(identity(category))
+        if not isinstance(category.get("name"), str) or not category["name"]:
+            raise ValidationError("分类名称无效")
+        pages = category.get("pages")
+        if not isinstance(pages, list) or not pages:
+            raise ValidationError("分类至少保留一个页面")
+        page_ids = set()
+        for page in pages:
+            page_ids.add(identity(page))
+            if not isinstance(page.get("text"), list) or not isinstance(page.get("media"), list):
+                raise ValidationError("卡片列表无效")
+            for card in page["text"]:
+                identity(card)
+                if not isinstance(card.get("text"), str) or not _number(card.get("created")):
+                    raise ValidationError("文字卡片无效")
+            for card in page["media"]:
+                media_id = identity(card)
+                if card.get("kind") not in ("image", "video", "document"):
+                    raise ValidationError("素材类型无效")
+                if any(not isinstance(card.get(key), str) or not card[key]
+                       for key in ("name", "title", "ext", "type")):
+                    raise ValidationError("素材名称、扩展名或 MIME 无效")
+                if not re.fullmatch(r"[A-Za-z0-9]{1,16}", card["ext"]):
+                    raise ValidationError("素材扩展名无效")
+                if (type(card.get("size")) is not int or not 0 <= card["size"] <= MAX_ASSET_BYTES
+                        or not _number(card.get("created"))):
+                    raise ValidationError("素材大小或创建时间无效")
+                media[media_id] = card
+        if category.get("activePage") not in page_ids:
+            raise ValidationError("当前页面不属于对应分类")
+    if state.get("activeCategory") not in category_ids:
+        raise ValidationError("当前分类不存在")
+    try:
+        if len(_json(state)) > MAX_MANIFEST_BYTES:
+            raise ValidationError("草稿状态过大")
+    except (TypeError, ValueError, RecursionError, UnicodeError) as exc:
+        raise ValidationError("草稿无法完整序列化") from exc
+    return media
+
+
+def initial_state() -> dict:
+    categories = []
+    for number in range(1, 4):
+        pages = [{"id": str(uuid.uuid4()), "text": [], "media": []} for _ in range(3)]
+        categories.append({"id": str(uuid.uuid4()), "name": f"小标题 {number}",
+                           "activePage": pages[0]["id"], "pages": pages})
+    return {"version": 1, "activeCategory": categories[0]["id"], "categories": categories}
+
+
+def safe_name(value: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(value or "未命名"))
+    name = re.sub(r"^[. ]+|[. ]+$", "", name)[:100] or "未命名"
+    return "_" + name if _RESERVED.match(name) else name
+
+
+def _linked(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _no_links(path: Path):
+    for candidate in [path, *path.parents]:
+        if _linked(candidate):
+            raise StorageError("路径包含链接或重解析点：" + str(candidate))
+
+
+def _absolute(path: Path | str) -> Path:
+    value = Path(path).expanduser().absolute()
+    _no_links(value)
+    return value.resolve(strict=False)
+
+
+def _digest(path: Path) -> tuple[str, int]:
+    _no_links(path)
+    sha, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(CHUNK), b""):
+            size += len(block)
+            sha.update(block)
+    return sha.hexdigest(), size
+
+
+def _publish(temporary: Path, target: Path, replace=True):
+    _no_links(target)
+    if replace:
+        os.replace(temporary, target)
+    elif os.name == "nt":
+        # Windows rename is exclusive; a file created since preflight is preserved.
+        os.rename(temporary, target)
+    else:
+        os.link(temporary, target)
+        temporary.unlink()
+
+
+def _atomic_bytes(path: Path, data: bytes, replace=True):
+    _no_links(path)
+    temporary = path.with_name(".draftbox-" + uuid.uuid4().hex + ".tmp")
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _publish(temporary, path, replace=replace)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _disk_path_ok(value: str) -> bool:
+    if value == AI_INDEX:
+        return True
+    return (isinstance(value, str)
+            and bool(re.fullmatch(r"[0-9]{2,}-[^/]+/第[1-9][0-9]*页/(文字\.txt|素材/[^/]+)", value))
+            and all(part not in ("", ".", "..") and not re.search(r'[\\:*?"<>|\x00-\x1f]', part)
+                    and not part.endswith((".", " ")) and not _RESERVED.match(part)
+                    for part in value.split("/")))
+
+
+def _directory_ok(value: str) -> bool:
+    return (isinstance(value, str)
+            and bool(re.fullmatch(r"[0-9]{2,}-[^/]+(?:/第[1-9][0-9]*页(?:/素材)?)?", value))
+            and _disk_path_ok(value + ("/文字.txt" if "/第" in value and not value.endswith("/素材")
+                                      else "/第1页/文字.txt" if "/第" not in value else "/x.bin")))
+
+
+def _prefixes(files):
+    result = set()
+    for value in files:
+        parts = value.split("/")[:-1]
+        while parts:
+            result.add("/".join(parts))
+            parts.pop()
+    return result
+
+
+class Storage:
+    def __init__(self, data_dir: Path):
+        self.data_dir = _absolute(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._save_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
+        self._folder_lock = threading.RLock()
+        self._verified_assets = {}
+        self._closed = False
+        self._assets_dir = self.data_dir / "assets"
+        self._cache_dir = self.data_dir / "open-cache"
+        self._staging_dir = self.data_dir / "staging"
+        for folder in (self._assets_dir, self._cache_dir, self._staging_dir):
+            _no_links(folder)
+            folder.mkdir(exist_ok=True)
+        db_path = self.data_dir / "draftbox.sqlite3"
+        _no_links(db_path)
+        self._db = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS assets (id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, size INTEGER NOT NULL)")
+        self._db.commit()
+        values = dict(self._db.execute("SELECT key,value FROM kv"))
+        if "state" not in values:
+            self._state, self._revision, self._binding = initial_state(), 0, None
+            self._binding_pending = False
+            with self._db:
+                self._put("state", self._state)
+                self._put("revision", 0)
+                self._put("binding", None)
+        else:
+            self._state = _read_json(values["state"].encode("utf-8"))
+            validate_state(self._state)
+            self._revision = _read_json(values.get("revision", "0").encode())
+            self._binding = _read_json(values.get("binding", "null").encode())
+            self._binding_pending = _read_json(values.get("binding_pending", "false").encode())
+            if type(self._binding_pending) is not bool:
+                raise ValidationError("数据库绑定准备状态无效")
+            if type(self._revision) is not int or self._revision < 0:
+                raise ValidationError("数据库修订号无效")
+            if self._binding is not None:
+                if (not isinstance(self._binding, dict) or set(self._binding) != {"path", "rootId"}
+                        or not isinstance(self._binding["path"], str)
+                        or not Path(self._binding["path"]).is_absolute()
+                        or not isinstance(self._binding["rootId"], str)
+                        or not ROOT_ID.fullmatch(self._binding["rootId"])):
+                    raise ValidationError("数据库绑定信息无效")
+
+    def _put(self, key, value):
+        self._db.execute("INSERT OR REPLACE INTO kv VALUES (?,?)", (key, _json(value).decode("utf-8")))
+
+    def _check(self):
+        if self._closed:
+            raise StorageError("存储已关闭")
+
+    @property
+    def state(self):
+        with self._lock:
+            self._check()
+            return deepcopy(self._state)
+
+    @property
+    def revision(self):
+        with self._lock:
+            return self._revision
+
+    @property
+    def binding(self):
+        with self._lock:
+            return deepcopy(self._binding)
+
+    def _asset(self, sha):
+        if not isinstance(sha, str) or not HASH.fullmatch(sha):
+            raise ValidationError("素材哈希无效")
+        path = self._assets_dir / sha[:2] / (sha + ".bin")
+        _no_links(path)
+        return path
+
+    def _snapshot(self):
+        with self._lock:
+            self._check()
+            return (deepcopy(self._state), self._revision, deepcopy(self._binding),
+                    {row[0]: {"sha256": row[1], "size": row[2]}
+                     for row in self._db.execute("SELECT id,sha256,size FROM assets")})
+
+    def _ingest(self, source: Path | bytes, expected_size: int) -> dict:
+        temporary = self._staging_dir / (uuid.uuid4().hex + ".asset")
+        sha, size = hashlib.sha256(), 0
+        try:
+            if isinstance(source, bytes):
+                stream = io.BytesIO(source)
+            elif isinstance(source, (Path, str, os.PathLike)):
+                source = _absolute(source)
+                if not source.is_file():
+                    raise StorageError("素材源文件不存在")
+                stream = source.open("rb")
+            else:
+                raise ValidationError("素材必须是文件路径或字节")
+            with stream, temporary.open("xb") as output:
+                for block in iter(lambda: stream.read(CHUNK), b""):
+                    size += len(block)
+                    if size > expected_size or size > MAX_ASSET_BYTES:
+                        raise ValidationError("素材大小与卡片不一致")
+                    sha.update(block)
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+            if size != expected_size:
+                raise ValidationError("素材大小与卡片不一致")
+            digest = sha.hexdigest()
+            target = self._asset(digest)
+            target.parent.mkdir(exist_ok=True)
+            if target.exists():
+                if _digest(target) != (digest, size):
+                    raise StorageError("已有素材损坏，已停止保存")
+            else:
+                os.replace(temporary, target)
+            info = target.stat()
+            self._verified_assets[(digest, size)] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+            return {"sha256": digest, "size": size}
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def _verify_assets(self, cards, records, force_hash=True):
+        checked = set()
+        total = 0
+        for media_id, card in cards.items():
+            record = records.get(media_id)
+            if record is None or record["size"] != card["size"]:
+                raise ValidationError("素材缺失或大小不一致：" + media_id)
+            total += record["size"]
+            if total > MAX_TOTAL_BYTES:
+                raise ValidationError("素材总容量过大")
+            key = (record["sha256"], record["size"])
+            if key not in checked:
+                try:
+                    path = self._asset(record["sha256"])
+                    info = path.stat()
+                    signature = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+                    if info.st_size != record["size"]:
+                        raise StorageError("素材字节校验失败：" + media_id)
+                    if force_hash or self._verified_assets.get(key) != signature:
+                        if _digest(path) != key:
+                            raise StorageError("素材字节校验失败：" + media_id)
+                        self._verified_assets[key] = signature
+                except FileNotFoundError as exc:
+                    raise StorageError("素材文件缺失：" + media_id) from exc
+                checked.add(key)
+
+    def _commit(self, state, records, binding=..., require_empty=False, binding_pending=False):
+        with self._lock:
+            self._check()
+            if require_empty and (self._revision != 0 or self._binding is not None):
+                raise StorageError("导入仅支持尚未使用的原生库")
+            revision = self._revision + 1
+            with self._db:
+                self._put("state", state)
+                self._put("revision", revision)
+                for media_id, record in records.items():
+                    self._db.execute("INSERT OR REPLACE INTO assets VALUES (?,?,?)",
+                                     (media_id, record["sha256"], record["size"]))
+                if binding is not ...:
+                    self._put("binding", binding)
+                    self._put("binding_pending", binding_pending)
+            self._state, self._revision = deepcopy(state), revision
+            if binding is not ...:
+                self._binding = deepcopy(binding)
+                self._binding_pending = binding_pending
+
+    def save(self, state, additions=None):
+        state = deepcopy(state)
+        cards = validate_state(state)
+        additions = {} if additions is None else additions
+        if not isinstance(additions, dict) or not set(additions) <= cards.keys():
+            raise ValidationError("新增素材未被草稿引用")
+        with self._save_lock:
+            _, _, _, records = self._snapshot()
+            for media_id, source in additions.items():
+                records[media_id] = self._ingest(source, cards[media_id]["size"])
+            self._verify_assets(cards, records, force_hash=False)
+            self._commit(state, {key: records[key] for key in cards})
+
+    def asset_path(self, media_id) -> Path:
+        with self._lock:
+            self._check()
+            row = self._db.execute("SELECT sha256,size FROM assets WHERE id=?", (media_id,)).fetchone()
+        if row is None:
+            raise StorageError("素材不存在")
+        path = self._asset(row[0])
+        if not path.is_file() or path.stat().st_size != row[1]:
+            raise StorageError("素材文件缺失或大小错误")
+        return path
+
+    def materialize_asset(self, card) -> Path:
+        state, _, _, records = self._snapshot()
+        actual = validate_state(state).get(card.get("id"))
+        if actual is None:
+            raise StorageError("素材已删除")
+        record = records[actual["id"]]
+        self._verify_assets({actual["id"]: actual}, records)
+        target = self._cache_dir / record["sha256"] / (safe_name(actual["title"])[:82] + "." + actual["ext"])
+        _no_links(target)
+        target.parent.mkdir(exist_ok=True)
+        if target.exists() and _digest(target) == (record["sha256"], record["size"]):
+            return target
+        self._copy_asset(self._asset(record["sha256"]), target, record)
+        return target
+
+    def _read_manifest(self, root: Path, check_paths=True):
+        _no_links(root)
+        if not root.is_dir():
+            raise StorageError("绑定目录离线或已移动")
+        path = self._child(root, DISK_MANIFEST)
+        if not path.exists():
+            if any(root.iterdir()):
+                raise StorageError("「草稿箱文件」已有其他文件，需要先导入或另选目录")
+            return None
+        if not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
+            raise ValidationError("目录管理清单无效")
+        manifest = _read_json(path.read_bytes())
+        if (not isinstance(manifest, dict) or manifest.get("format") != DISK_FORMAT
+                or not isinstance(manifest.get("rootId"), str)
+                or not ROOT_ID.fullmatch(manifest["rootId"])
+                or not isinstance(manifest.get("files"), list)
+                or len(manifest["files"]) > MAX_ENTRIES
+                or any(not _disk_path_ok(p) for p in manifest["files"])):
+            raise ValidationError("目录管理清单格式不正确")
+        if len({p.casefold() for p in manifest["files"]}) != len(manifest["files"]):
+            raise ValidationError("目录管理清单存在重复路径")
+        dirs = manifest.get("directories", [])
+        if (not isinstance(dirs, list) or len(dirs) > MAX_ENTRIES
+                or any(not _directory_ok(p) for p in dirs)
+                or len({p.casefold() for p in dirs}) != len(dirs)):
+            raise ValidationError("目录管理清单的目录无效")
+        pending = manifest.get("pending", [])
+        if not isinstance(pending, list) or len(pending) > MAX_ENTRIES:
+            raise ValidationError("目录待提交清单无效")
+        pending_names = set()
+        for item in pending:
+            if (not isinstance(item, dict) or not _disk_path_ok(item.get("path"))
+                    or not isinstance(item.get("sha256"), str) or not HASH.fullmatch(item["sha256"])
+                    or type(item.get("size")) is not int or not 0 <= item["size"] <= MAX_ASSET_BYTES
+                    or item["path"].casefold() in pending_names):
+                raise ValidationError("目录待提交项目无效")
+            pending_names.add(item["path"].casefold())
+        # Validate even stale entries before trusting ownership for overwrite/delete.
+        if check_paths:
+            for relative in [*manifest["files"], *dirs, *(item["path"] for item in pending)]:
+                self._child(root, relative)
+        return manifest
+
+    def _child(self, root: Path, relative: str) -> Path:
+        if (not isinstance(relative, str) or not relative or "\\" in relative or ":" in relative
+                or any(x in ("", ".", "..") for x in relative.split("/"))
+                or relative.startswith("/")):
+            raise ValidationError("目录路径越界")
+        current = root
+        _no_links(root)
+        for component in relative.split("/"):
+            if current.exists():
+                if not current.is_dir():
+                    raise StorageError("路径被同名文件占用")
+                if os.name == "nt":
+                    current /= component
+                else:
+                    matches = [p for p in current.iterdir() if p.name.casefold() == component.casefold()]
+                    if len(matches) > 1:
+                        raise StorageError("存在 Windows 大小写重名路径")
+                    current = matches[0] if matches else current / component
+            else:
+                current /= component
+            _no_links(current)
+        if not current.resolve(strict=False).is_relative_to(root.resolve()):
+            raise ValidationError("目录路径越界")
+        return current
+
+    def _binding_candidate(self, path, expected_root_id, importing=False):
+        selected = _absolute(path)
+        if not selected.is_dir():
+            raise StorageError("请选择存在的保存总目录")
+        root = self._child(selected, DISK_ROOT)
+        if self.data_dir.is_relative_to(root) or root.is_relative_to(self.data_dir):
+            raise StorageError("保存目录不能包含应用主数据库")
+        manifest = self._read_manifest(root) if root.exists() else None
+        current = self.binding
+        if expected_root_id is None and current and Path(current["path"]) == selected:
+            expected_root_id = current["rootId"]
+        if expected_root_id is not None and (not isinstance(expected_root_id, str) or not ROOT_ID.fullmatch(expected_root_id)):
+            raise ValidationError("保存目录标识无效")
+        if manifest:
+            if expected_root_id != manifest["rootId"]:
+                raise StorageError("已有草稿目录必须先核对标识并完整导入")
+            if not importing and self.revision == 0 and manifest["files"]:
+                raise StorageError("初始空草稿不能覆盖已有目录，请先完整导入")
+            root_id = manifest["rootId"]
+        else:
+            if expected_root_id is not None:
+                raise StorageError("所选目录缺少已核对的目录标识")
+            root_id = str(uuid.uuid4())
+        return {"path": str(selected), "rootId": root_id}, root, manifest
+
+    def bind(self, path: Path, expected_root_id=None):
+        with self._sync_lock, self._folder_lock:
+            binding, root, manifest = self._binding_candidate(path, expected_root_id)
+            if manifest is None:
+                root.mkdir(exist_ok=True)
+                self._write_manifest(root, binding["rootId"], [], [])
+            with self._lock:
+                self._check()
+                with self._db:
+                    self._put("binding", binding)
+                    self._put("binding_pending", False)
+                self._binding = binding
+                self._binding_pending = False
+
+    def unbind(self):
+        with self._sync_lock, self._lock:
+            self._check()
+            with self._db:
+                self._put("binding", None)
+                self._put("binding_pending", False)
+            self._binding = None
+            self._binding_pending = False
+
+    def _bound_root(self, binding, check_paths=True):
+        if binding is None:
+            raise StorageError("请先设置保存目录")
+        if binding != self.binding:
+            raise StorageError("保存目录已变化，请重试")
+        selected = _absolute(binding["path"])
+        if not selected.is_dir():
+            raise StorageError("绑定目录离线或已移动，本地草稿已保留")
+        root = self._child(selected, DISK_ROOT)
+        with self._lock:
+            pending = self._binding_pending and binding == self._binding
+        if pending:
+            # An import may record a new destination without touching it. Only a
+            # later explicit folder action initializes that still-empty location.
+            if not root.exists():
+                root.mkdir()
+            manifest = self._read_manifest(root, check_paths=check_paths)
+            if manifest is None:
+                self._write_manifest(root, binding["rootId"], [], [])
+                manifest = self._read_manifest(root, check_paths=check_paths)
+        else:
+            manifest = self._read_manifest(root, check_paths=check_paths)
+        if manifest is None or manifest["rootId"] != binding["rootId"]:
+            raise StorageError("保存目录身份已改变，已停止同步")
+        if pending:
+            with self._lock:
+                with self._db:
+                    self._put("binding_pending", False)
+                self._binding_pending = False
+        return root, manifest
+
+    def _write_manifest(self, root, root_id, files, directories, revision=None, pending=None):
+        manifest = {"format": DISK_FORMAT, "rootId": root_id, "files": sorted(files),
+                    "directories": sorted(directories), "updatedAt": datetime.now(timezone.utc).isoformat()}
+        if revision is not None:
+            manifest["revision"] = revision
+        if pending:
+            manifest["pending"] = pending
+        _atomic_bytes(self._child(root, DISK_MANIFEST),
+                      json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    def _ensure_directory(self, root, relative, owned):
+        parts = relative.split("/")
+        for length in range(1, len(parts) + 1):
+            rel = "/".join(parts[:length])
+            candidate = self._child(root, rel)
+            if candidate.exists():
+                if not candidate.is_dir():
+                    raise StorageError("目录被同名文件占用：" + rel)
+                if rel.casefold() not in owned and any(candidate.iterdir()):
+                    raise StorageError("非草稿箱目录重名：" + rel)
+            else:
+                candidate.mkdir()
+            owned.add(rel.casefold())
+        return self._child(root, relative)
+
+    def page_directory(self, category_id, page_id, create=True):
+        state, _, binding, _ = self._snapshot()
+        parts = None
+        for ci, category in enumerate(state["categories"]):
+            if category["id"] == category_id:
+                for pi, page in enumerate(category["pages"]):
+                    if page["id"] == page_id:
+                        parts = [f"{ci + 1:02d}-" + safe_name(category["name"]), f"第{pi + 1}页"]
+        if parts is None:
+            raise ValidationError("页面不属于当前分类")
+        with self._folder_lock:
+            root, manifest = self._bound_root(binding, check_paths=False)
+            relative = "/".join(parts)
+            if create:
+                directories = set(manifest.get("directories", [])) | _prefixes(manifest["files"])
+                owned = {p.casefold() for p in directories}
+                self._ensure_directory(root, relative, owned)
+                directories.update((parts[0], relative))
+                self._write_manifest(root, binding["rootId"], manifest["files"], directories,
+                                     manifest.get("revision"), manifest.get("pending"))
+            result = self._child(root, relative)
+            if not result.is_dir():
+                raise StorageError("当前页目录尚不存在")
+            return result
+
+    def index_path(self):
+        binding = self.binding
+        with self._folder_lock:
+            root, _ = self._bound_root(binding, check_paths=False)
+            return self._child(root, AI_INDEX)
+
+    def _disk_snapshot(self, state, binding, records):
+        root = Path(binding["path"]) / DISK_ROOT
+        def absolute(relative):
+            return str(root / Path(relative))
+        index = {"format": "draftbox-ai-index", "version": 1,
+                 "description": "本清单描述草稿箱管理的全部分类、页面及文件。relative_path 相对于本 JSON 所在目录，absolute_path 为用户填写总目录后生成的 Windows 路径。AI 须具有对应本地目录读取权限；请按路径读取原文件，不要根据文件名猜测内容。",
+                 "root_path": str(root), "index_path": absolute(AI_INDEX),
+                 "path_source": "user_provided", "categories": []}
+        files = {}
+        for ci, category in enumerate(state["categories"]):
+            category_rel = f"{ci + 1:02d}-" + safe_name(category["name"])
+            cat = {"title": category["name"], "relative_path": category_rel,
+                   "absolute_path": absolute(category_rel), "pages": []}
+            index["categories"].append(cat)
+            for pi, page in enumerate(category["pages"]):
+                base = category_rel + f"/第{pi + 1}页"
+                text_path = base + "/文字.txt"
+                item = {"page": pi + 1, "title": f"第{pi + 1}页", "relative_path": base,
+                        "absolute_path": absolute(base),
+                        "text_file": {"relative_path": text_path, "absolute_path": absolute(text_path)},
+                        "text_cards": [{"number": i + 1, "title": f"文字 {i + 1}", "content": card["text"]}
+                                       for i, card in enumerate(page["text"])], "assets": []}
+                cat["pages"].append(item)
+                files[text_path] = ("\ufeff" + "\r\n\r\n".join(c["text"] for c in page["text"])).encode("utf-8")
+                for i, card in enumerate(page["media"]):
+                    filename = f"{i + 1:02d}-" + safe_name(card["title"])[:82] + "." + safe_name(card["ext"])[:16]
+                    rel = base + "/素材/" + filename
+                    item["assets"].append({"number": i + 1, "title": card["title"], "kind": card["kind"],
+                                           "filename": filename, "original_filename": card["name"],
+                                           "mime_type": card["type"], "size_bytes": card["size"],
+                                           "relative_path": rel, "absolute_path": absolute(rel), "available": True})
+                    files[rel] = records[card["id"]]
+        index["file_count"] = len(files)
+        files[AI_INDEX] = json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8")
+        if len(files) != len({p.casefold() for p in files}) or any(not _disk_path_ok(p) for p in files):
+            raise ValidationError("生成的磁盘路径无效或重复")
+        return files, index
+
+    def _copy_asset(self, source, target, record, replace=True):
+        _no_links(target)
+        temporary = target.with_name(".draftbox-" + uuid.uuid4().hex + ".tmp")
+        sha, size = hashlib.sha256(), 0
+        try:
+            with source.open("rb") as stream, temporary.open("xb") as output:
+                for block in iter(lambda: stream.read(CHUNK), b""):
+                    sha.update(block)
+                    size += len(block)
+                    output.write(block)
+                output.flush()
+                os.fsync(output.fileno())
+            if (sha.hexdigest(), size) != (record["sha256"], record["size"]):
+                raise StorageError("素材复制校验失败")
+            _publish(temporary, target, replace=replace)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def sync(self):
+        with self._sync_lock:
+            state, revision, binding, records = self._snapshot()
+            cards = validate_state(state)
+            # This streams bytes without holding the state lock.
+            self._verify_assets(cards, records)
+            if binding is None:
+                raise StorageError("请先设置保存目录")
+            files, index = self._disk_snapshot(state, binding, records)
+            # Full path validation and recovery hashing may take time. Fast folder
+            # actions can run concurrently; only manifest updates use their lock.
+            root, old = self._bound_root(binding)
+            if revision == 0 and (old["files"] or old.get("pending")):
+                raise StorageError("初始空草稿不能覆盖已有目录")
+            recovered = set(old["files"])
+            for item in old.get("pending", []):
+                target = self._child(root, item["path"])
+                if target.exists():
+                    if not target.is_file() or _digest(target) != (item["sha256"], item["size"]):
+                        raise StorageError("待提交文件已被其他内容占用：" + item["path"])
+                    recovered.add(item["path"])
+            old["files"] = sorted(recovered)
+            managed = {p.casefold() for p in old["files"]}
+            directories = set(old.get("directories", [])) | _prefixes(old["files"])
+            # All names are checked before the first data file is changed.
+            for rel in files:
+                target = self._child(root, rel)
+                if target.exists() and rel.casefold() not in managed:
+                    raise StorageError("发现非草稿箱文件重名：" + rel)
+                if target.exists() and not target.is_file():
+                    raise StorageError("文件被同名目录占用：" + rel)
+            pending = []
+            for relative, value in files.items():
+                if relative.casefold() not in managed:
+                    record = ({"size": len(value), "sha256": hashlib.sha256(value).hexdigest()}
+                              if isinstance(value, bytes) else value)
+                    pending.append({"path": relative, **record})
+            with self._folder_lock:
+                root, latest = self._bound_root(binding, check_paths=False)
+                directories |= set(latest.get("directories", []))
+                owned = {p.casefold() for p in directories}
+                for directory in sorted(_prefixes(files), key=lambda p: (p.count("/"), p)):
+                    self._ensure_directory(root, directory, owned)
+                    directories.add(directory)
+                # Directory ownership is available to the fast page action while
+                # media copies run. Pending files are never trusted by name alone.
+                self._write_manifest(root, binding["rootId"], old["files"], directories,
+                                     old.get("revision"), pending)
+            # Immutable content lets UI save/replace assets while an older revision mirrors.
+            for relative, value in files.items():
+                target = self._child(root, relative)
+                if isinstance(value, bytes):
+                    _atomic_bytes(target, value, replace=relative.casefold() in managed)
+                else:
+                    self._copy_asset(self._asset(value["sha256"]), target, value,
+                                     replace=relative.casefold() in managed)
+            with self._folder_lock:
+                root, current = self._bound_root(binding, check_paths=False)
+                concurrent_directories = set(current.get("directories", [])) - directories
+                directories |= concurrent_directories
+                # Record completed new files before removing any previously owned file.
+                # Windows spelling-only renames have one physical path.
+                union_by_case = {p.casefold(): p for p in old["files"]}
+                union_by_case.update({p.casefold(): p for p in files})
+                self._write_manifest(root, binding["rootId"], union_by_case.values(), directories)
+            desired = {p.casefold() for p in files}
+            for relative in old["files"]:
+                if relative.casefold() not in desired:
+                    target = self._child(root, relative)
+                    if target.exists():
+                        if not target.is_file():
+                            raise StorageError("旧托管文件被目录占用")
+                        target.unlink()
+            with self._folder_lock:
+                root, current = self._bound_root(binding, check_paths=False)
+                concurrent_directories |= set(current.get("directories", [])) - directories
+                retained_dirs = _prefixes(files) | concurrent_directories
+                for directory in sorted(directories - retained_dirs, key=lambda p: -p.count("/")):
+                    candidate = self._child(root, directory)
+                    if candidate.is_dir() and not any(candidate.iterdir()):
+                        candidate.rmdir()
+                self._write_manifest(root, binding["rootId"], files, retained_dirs, revision)
+            return {"revision": revision, "synced_revision": revision, "files": len(files),
+                    "rootId": binding["rootId"], "root": str(root), "index": index}
+
+    def describe(self):
+        state, revision, binding, records = self._snapshot()
+        cards = validate_state(state)
+        self._verify_assets(cards, records)
+        pages = [page for category in state["categories"] for page in category["pages"]]
+        return {"schema": "draftbox-native-description-v1", "revision": revision,
+                "state_sha256": hashlib.sha256(_json(state)).hexdigest(),
+                "categories": len(state["categories"]), "pages": len(pages),
+                "text_cards": sum(len(p["text"]) for p in pages), "media_count": len(cards),
+                "media_bytes": sum(c["size"] for c in cards.values()),
+                "media": [{"id": key, "size": records[key]["size"], "sha256": records[key]["sha256"]}
+                          for key in cards], "binding": binding}
+
+    def export_index(self, destination: Path):
+        state, _, binding, records = self._snapshot()
+        self._verify_assets(validate_state(state), records)
+        # The legacy download also works before binding; absolute paths are null.
+        files, index = self._disk_snapshot(state, binding or {"path": ""}, records)
+        if binding is None:
+            index["root_path"] = index["index_path"] = None
+            index["path_source"] = "relative_only"
+            for category in index["categories"]:
+                category["absolute_path"] = None
+                for page in category["pages"]:
+                    page["absolute_path"] = page["text_file"]["absolute_path"] = None
+                    for asset in page["assets"]:
+                        asset["absolute_path"] = None
+        target = _absolute(destination)
+        if target.is_relative_to(self.data_dir):
+            raise StorageError("目录说明不能覆盖应用主数据")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_bytes(target, json.dumps(index, ensure_ascii=False, indent=2).encode("utf-8"))
+        return target
+
+    def export_backup(self, path: Path):
+        state, revision, binding, records = self._snapshot()
+        cards = validate_state(state)
+        self._verify_assets(cards, records)
+        target = _absolute(path)
+        if target.is_relative_to(self.data_dir):
+            raise StorageError("备份不能覆盖应用主数据")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(".draftbox-" + uuid.uuid4().hex + ".zip")
+        media = []
+        try:
+            with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+                for number, key in enumerate(cards):
+                    record = records[key]
+                    relative = f"assets/{number}.bin"
+                    sha, size = hashlib.sha256(), 0
+                    with self._asset(record["sha256"]).open("rb") as source, archive.open(relative, "w", force_zip64=True) as output:
+                        for block in iter(lambda: source.read(CHUNK), b""):
+                            output.write(block)
+                            sha.update(block)
+                            size += len(block)
+                    if (sha.hexdigest(), size) != (record["sha256"], record["size"]):
+                        raise StorageError("导出时素材校验失败")
+                    media.append({"id": key, "path": relative, **record})
+                info = {"format": PACKAGE_FORMAT, "state": state, "media": media,
+                        "binding": {"name": Path(binding["path"]).name, "rootId": binding["rootId"]} if binding else None,
+                        "native_revision": revision}
+                archive.writestr("manifest.json", _json(info))
+            with temporary.open("r+b") as stream:
+                os.fsync(stream.fileno())
+            _no_links(target)
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def import_package(self, path: Path, binding_path=None, expected_root_id=None):
+        source = _absolute(path)
+        if not source.is_file():
+            raise StorageError("迁移包不存在")
+        if source.stat().st_size > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES + MAX_ENTRIES * 1024:
+            raise ValidationError("迁移包文件容量过大")
+        with self._save_lock, self._sync_lock:
+            if self.revision != 0 or self.binding is not None:
+                raise StorageError("导入仅支持尚未使用的原生库")
+            staging = Path(tempfile.mkdtemp(prefix="import-", dir=self._staging_dir))
+            try:
+                try:
+                    with source.open("rb") as package_stream:
+                        # Keep one file descriptor throughout: its hash and imported bytes agree.
+                        package_sha = hashlib.sha256()
+                        for block in iter(lambda: package_stream.read(CHUNK), b""):
+                            package_sha.update(block)
+                        package_stream.seek(0)
+                        with zipfile.ZipFile(package_stream, "r") as archive:
+                            infos = archive.infolist()
+                            if len(infos) > MAX_ENTRIES + 1:
+                                raise ValidationError("迁移包文件过多")
+                            names = [item.filename for item in infos]
+                            name_set = set(names)
+                            if len({name.casefold() for name in names}) != len(names):
+                                raise ValidationError("迁移包包含重复路径")
+                            for item in infos:
+                                if item.orig_filename != item.filename:
+                                    raise ValidationError("迁移包文件名包含截断字符")
+                                if (item.filename != "manifest.json" and not re.fullmatch(r"assets/[0-9]+\.bin", item.filename)):
+                                    raise ValidationError("迁移包包含越界或未支持路径")
+                                mode = (item.external_attr >> 16) & 0xFFFF
+                                if item.is_dir() or stat.S_ISLNK(mode) or (mode and stat.S_IFMT(mode) not in (0, stat.S_IFREG)) or item.flag_bits & 1:
+                                    raise ValidationError("迁移包包含链接、目录或加密项目")
+                                limit = MAX_MANIFEST_BYTES if item.filename == "manifest.json" else MAX_ASSET_BYTES
+                                if item.file_size < 0 or item.file_size > limit:
+                                    raise ValidationError("迁移包单项容量过大")
+                            if sum(item.file_size for item in infos) > MAX_TOTAL_BYTES + MAX_MANIFEST_BYTES:
+                                raise ValidationError("迁移包总容量过大")
+                            if "manifest.json" not in names:
+                                raise ValidationError("迁移包缺少清单")
+                            manifest = _read_json(archive.read("manifest.json"))
+                            if not isinstance(manifest, dict) or manifest.get("format") != PACKAGE_FORMAT:
+                                raise ValidationError("迁移包版本无效")
+                            state = manifest.get("state")
+                            cards = validate_state(state)
+                            items = manifest.get("media")
+                            if not isinstance(items, list) or len(items) != len(cards):
+                                raise ValidationError("迁移包素材登记数量不一致")
+                            package_binding = manifest.get("binding")
+                            if package_binding is not None:
+                                if (not isinstance(package_binding, dict) or not isinstance(package_binding.get("name"), str)
+                                        or (package_binding.get("rootId") is not None and
+                                            (not isinstance(package_binding["rootId"], str) or not ROOT_ID.fullmatch(package_binding["rootId"])))):
+                                    raise ValidationError("迁移包绑定信息无效")
+                            expected = {"manifest.json"}
+                            expected_fold = {"manifest.json"}
+                            records, staged, total = {}, {}, 0
+                            for item in items:
+                                if not isinstance(item, dict):
+                                    raise ValidationError("素材登记无效")
+                                key, relative = item.get("id"), item.get("path")
+                                if (not isinstance(key, str) or key not in cards or key in records
+                                        or not isinstance(relative, str) or not re.fullmatch(r"assets/[0-9]+\.bin", relative)
+                                        or relative.casefold() in expected_fold
+                                        or type(item.get("size")) is not int or item["size"] != cards[key]["size"]
+                                        or not isinstance(item.get("sha256"), str) or not HASH.fullmatch(item["sha256"])):
+                                    raise ValidationError("素材登记 ID、路径、大小或哈希无效")
+                                expected.add(relative)
+                                expected_fold.add(relative.casefold())
+                                if relative not in name_set or archive.getinfo(relative).file_size != item["size"]:
+                                    raise ValidationError("迁移包素材缺失或大小不一致")
+                                total += item["size"]
+                                if total > MAX_TOTAL_BYTES:
+                                    raise ValidationError("迁移包素材总容量过大")
+                                output_path = staging / (str(len(records)) + ".bin")
+                                sha, size = hashlib.sha256(), 0
+                                with archive.open(relative, "r") as stream, output_path.open("xb") as output:
+                                    for block in iter(lambda: stream.read(CHUNK), b""):
+                                        size += len(block)
+                                        if size > item["size"]:
+                                            raise ValidationError("迁移素材解压超过登记大小")
+                                        sha.update(block)
+                                        output.write(block)
+                                    output.flush()
+                                    os.fsync(output.fileno())
+                                if (sha.hexdigest(), size) != (item["sha256"], item["size"]):
+                                    raise ValidationError("迁移素材 SHA-256 或大小不一致")
+                                records[key] = {"sha256": item["sha256"], "size": item["size"]}
+                                staged[key] = output_path
+                            if set(names) != expected or set(records) != set(cards):
+                                raise ValidationError("迁移包存在未登记项目或缺失引用")
+                            binding = None
+                            binding_pending = False
+                            if binding_path is not None:
+                                if (expected_root_id is not None and package_binding and package_binding.get("rootId") and
+                                        expected_root_id != package_binding["rootId"]):
+                                    raise ValidationError("迁移包与所选目录标识不一致")
+                                binding, _, disk_manifest = self._binding_candidate(binding_path, expected_root_id, importing=True)
+                                binding_pending = disk_manifest is None
+                            elif expected_root_id is not None:
+                                raise ValidationError("目录标识必须与明确目录路径一同使用")
+                            # Full package validation precedes publication of any database reference.
+                            for key in cards:
+                                actual = self._ingest(staged[key], cards[key]["size"])
+                                if actual != records[key]:
+                                    raise ValidationError("暂存素材在提交前发生变化")
+                            self._commit(state, records, binding=binding, require_empty=True,
+                                         binding_pending=binding_pending)
+                except (zipfile.BadZipFile, KeyError, EOFError, RuntimeError) as exc:
+                    if isinstance(exc, StorageError):
+                        raise
+                    raise ValidationError("迁移包损坏或无法读取") from exc
+                result = self.describe()
+                result.update({"verified": True, "package_sha256": package_sha.hexdigest()})
+                return result
+            finally:
+                if not staging.resolve().is_relative_to(self._staging_dir.resolve()):
+                    raise StorageError("迁移暂存路径越界，已停止清理")
+                _no_links(staging)
+                shutil.rmtree(staging)
+
+    def close(self):
+        with self._save_lock, self._sync_lock, self._lock:
+            if not self._closed:
+                self._db.close()
+                self._closed = True
