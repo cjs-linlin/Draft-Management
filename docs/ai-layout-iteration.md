@@ -39,7 +39,7 @@
 - 静态检查：Python编译与安装源文件完整性已由上述测试覆盖；git -c core.whitespace=cr-at-eol diff --check 通过（项目保留既有Windows文档换行）。
 
 
-## desktop-ai-003 收尾微调（2026-12-08，开发中）
+## desktop-ai-003 收尾微调（2026-12-08，已完成，待用户验收）
 
 用户授权基于当前功能分支继续3项局部UI微调，不更改接口、数据结构或存储逻辑。基准de1d415；按L2局部迭代，主控实施、运行与截图，独立审查复核实际操作。产品修改仅ai_widgets.py，测试及此任务记录相应更新。
 
@@ -47,3 +47,20 @@
 - 两模式生成结果统一为左次级“覆盖原图”、右主“添加到画板”；移除参考模式的UI覆盖限制，继续使用既有overwrite/new信号及事务替换/历史备份。存储/网络代码不改，配置字段仍兼容。
 - 模型下拉保留完整可编辑ID；未聚焦时从左显示并在右侧省略，聚焦时编辑完整值；tooltip始终完整，焦点退出/模型变更/缩放后同样正确，不把省略后的展示值写入请求。
 - 验证等格几何、主角标、0/1/2/3/13张参考与翻页/删除/添加、粘贴隔离、两种模式覆盖事务/备份/重复保存及回滚、长模型鼠标/键盘/粘贴/请求值、默认及540×460/busy/error/owner缩放截图；当前分支保留待验收，未明确授权前不合并/推送或更新正式安装。
+
+
+### 003 完成与验证
+
+- 当前产品提交：ab0b2ba（三项UI）、d0b7518（回收未进入布局的旧添加按钮）、919789b（显式显示重建的主图与页箭头，消除快速翻页时依赖后续布局才可见的时序）。产品代码仅 src/native/ai_widgets.py；volcengine_images.py、ai_config.py、app_settings.py、storage.py 相对 de1d415 无差异。接口、数据结构和本地保存实现未改变。
+- 参考卡片均分四列：默认约77×77，小窗低高为约111×76近正方形；主角标叠加、无底部文字，图像按原比例完整容纳，额外图悬浮×。满页主+3图，主卡底部页箭头访问其余参考及添加格；原13张数据均保留。
+- 两模式生成后始终仅有两个结果按钮：左次级覆盖，右主添加；new_button 为既有new操作的同一按钮兼容句柄，不额外显示第三个操作。重复提交/忙碌/已保存禁用、失败可重试、冻结原图目标和事务备份保持。
+- 模型闲置自绘为左起右省略，完整ID tooltip；聚焦编辑仍使用完整原生QLineEdit，失焦、选择模型、缩放后不再向左截首，API捕获值始终完整。
+- 完整 unittest discover（ab0b2ba）：140项，139通过、1项Windows符号链接权限跳过，退出0，172.471秒。[日志](../output/ai-polish-full-tests.log)。现有UI/layout两条QtNetwork回环→UI→Storage操作链同样通过，[UI](../output/ai-polish-ui-acceptance.log)、[小窗/异步](../output/ai-polish-layout-acceptance.log)。
+- 最后资源清理和页箭头显示修复后的受影响UI组合（919789b）：test_ai_widgets + test_ai_integration + test_compact_layout 共36项全部通过，34.403秒，[最终日志](../output/ai-polish-final-ui-rerun.log)。含真实点击反复16次翻页，每次DeferredDelete后只余一个当前添加控件；两模式结果动作、reference实际SQL触发器提交失败→状态/原图/历史不变→重试成功→覆盖前原字节历史及重开检查；完整模型ID请求；四尺寸与busy/error可视包含。此36项与完整回归存在重复，不能相加作为独立总数。
+- 失败轨迹保留：首轮旧测试仍期望“默认覆盖按钮为主”而失败，已按用户明确新交互改成次级覆盖/主添加并重跑通过（ai-polish-first-tests.log / ai-polish-ui-tests.log）。独立审查另发现满页hidden picker不在layout清理范围，已回收；新增资源测试也发现快速翻页时页控件未显式show的可见性失败，显式show后原失败用例及36组合通过（ai-polish-final-ui-tests.log保留失败，ai-polish-final-ui-rerun.log为修复后结果）。未删除断言或将不可见控制直接发click冒充可用。
+- 独立实际复核与发现闭环见 [ai-layout-review.md 的003节](ai-layout-review.md)。主控实际查看默认四格、主角标/悬浮×、540×460 busy/error/结果操作和长模型截图；未使用真实草稿、用户Key或云端付费接口。没有接管桌面鼠标键盘。
+- 验收截图：[四格参考](../output/ai-polish-independent-review/refs-2-desktop.png)、[满格与下一页添加](../output/ai-polish-independent-review/refs-3-next-add.png)、[参考模式结果双按钮](../output/ai-polish-independent-review/reference-result-540.png)、[540×460生成中与长错误](../output/ai-polish-independent-review/busy-error-540x460.png)、[长模型左起右省略](../output/ai-polish-independent-review/model-idle-1280x752.png)。
+- 仍保留 feature/volcengine-ai-settings，main=c53064d不变；未合并、推送或更新正式安装。完成后仅正常重开既有数据的功能预览，交用户验收后再决定合并。
+
+- 最终919789b独立复审：119/119检查点通过；另16次短事件步进翻页，主图及两页控件点击后立即可见，17个picker计数观测始终为1，无开放问题。独立证据及SHA256见003审查节。
+- 功能预览已用原data-dir正常重开；只读窗口元信息确认PID28872可见，标题“草稿箱 · 功能预览 - 草稿箱”，[启动记录](../output/ai-polish-preview-status.json)。未清空/重置已有预览数据，未更新正式入口。git差异检查通过，工作分支交付待用户验收。

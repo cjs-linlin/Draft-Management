@@ -6,6 +6,8 @@
 
 ## 项目约定
 
+- desktop-ai-003：图片预览参考条为单行最多四个等大圆角格，主图角标“主”，不再有下方文字；多图用后三格翻页、保留13额外图上限与添加入口。两模式都允许覆盖并统一次级覆盖/主添加；不要恢复旧reference禁止overwrite守卫。模型完整值与右省略显示分离。实现/验证记录追加于docs/ai-layout-iteration.md。
+
 - desktop-ai-002 最新迭代以 docs/ai-layout-iteration.md 为准，覆盖下述历史三分区/固定六风格描述：当前为四分区、动态风格 CRUD、默认 watermark=false、真实无滚动容器布局。仍在 feature/volcengine-ai-settings；正式安装/真实草稿不得用于测试，不合并或推送。
 
 - desktop-ai-001：统一三分区设置与火山方舟图片功能在feature/volcengine-ai-settings开发。main固定c53064d，未获用户验收前不合并、不推送、不关闭/替换现用正式窗口或程序；只使用合成隔离data-dir的功能预览。依据docs/ai-settings-task.md及ai-implementation-contract.md，当前验证见独立审查/测试报告。

@@ -70,3 +70,57 @@
 - 未进行物理桌面接管、真实多显示器硬件/DPI/窗口管理器测试；双屏结论来自 Qt offscreen 的真实两块虚拟 QScreen，未 mock `screenAt` 或菜单定位。
 - 未调用真实云服务、真实用户密钥或付费生成；自定义风格进请求使用真实 UI 请求组装与本地参数捕获。HTTP watermark 的完整 QtNetwork loopback 回归由主控执行，本报告另作代码核对。
 - 本次不会替换正式安装、启动用户预览、合并 main 或推送。
+
+---
+
+# desktop-ai-003 三项 UI 收尾微调独立审查（2026-12-08）
+
+本节独立于前述 desktop-ai-002 历史，不用上一轮结果代替本轮验证。
+
+- 基线：`de1d415`；初审实现：`ab0b2ba`；最终复审：`919789b6562c203977960ae47a363bfc7c69e811`，位于 `feature/volcengine-ai-settings`。
+- 本轮产品差异仅 `src/native/ai_widgets.py`；网络、设置 schema、Storage 和 owner 保存实现未修改。独立审查者未参与本轮产品实施，仅追加本节并写隔离证据，未提交、推送或切分支。
+- 最终 `ai_widgets.py` SHA256：`C16461CE4C658EDCC41003E0F44CCE9BCB7806F2788759AB788CFA44EF01157B`。
+
+## 003 结论与发现闭环
+
+**通过本轮 L2 独立代码审查和实际离屏操作。最终版本无开放 P0/P1/P2/P3。** 初审主操作 119 个检查点全部通过；另发现一项 P3 隐藏添加按钮生命周期问题，由实施者在 `d0b7518` 修复，随后在 `919789b` 显式显示新主图和页按钮。最终独立重跑 119 个检查点全部通过，并以 16 次无等待短事件步进复测按钮即时可见和原泄漏路径。
+
+P3：`_render_references` 在满页时创建一个未加入 layout 的隐藏添加按钮；原清理只遍历 layout，反复翻页会留下旧按钮。独立脚本在 3 张额外参考图下真实点击左右翻页 12 次、每次处理 DeferredDelete，`referencePicker` 子控件数量由 1 增至 7。修复对不在 layout 中的旧 picker 单独 `deleteLater`；最终加强脚本到 16 次短事件步进，按钮点击后立即检查新主图与两个页按钮可见，再处理 DeferredDelete，控件数量全部为 1，即时可见检查全部为 true。
+
+主控新增组合回归还发现新主图及页按钮依赖后续父控件显示/布局时序，某次快速翻页按钮暂时不可见，原失败日志保留在 [ai-polish-final-ui-tests.log](../output/ai-polish-final-ui-tests.log)。`919789b` 显式 show 后，独立上述即时可见性验证通过；119 项主操作也已加强为点击前检查可见、收起 AI 工具时先通过切换按钮展开，避免向隐藏控件直接发送测试点击。
+
+- [修复前计数](../output/ai-polish-independent-review/reference-lifecycle-before-fix.json)、[修复后计数](../output/ai-polish-independent-review/reference-lifecycle.json)、[同一复现脚本](../output/ai-polish-independent-review/lifecycle_review.py)。
+- [最终 119/119 结果](../output/ai-polish-independent-review/results.json)、[最终运行日志](../output/ai-polish-independent-review/run.log)、[独立实操脚本](../output/ai-polish-independent-review/independent_review.py)。119 是该脚本的检查点数量，并非 unittest 用例数量。
+
+## 003 实际验证范围
+
+使用真实 `NativeWindow`、`Storage(TemporaryDirectory/.../data)`、QtTest 鼠标/键盘、Qt 信号及生成结果；接口替换为仅捕获参数的合成本地 Client。测试数据、原图、额外参考和生成结果均为合成图片，没有访问用户使用过的 preview/data、真实 APPDATA 草稿或密钥；没有接管桌面或调用付费云生成。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 0/1/2/3 张参考、13 张参考的 5 页 | 主图固定第 1 格，仅角标“主”，无下方原图文字。各页最多 4 个控制，等高、宽度相差至多 1 像素，完整包含于参考条。 |
+| 4 格满页时继续添加 | 满页下一组箭头可见、可点击；下一页的同尺寸添加格可达，并通过真实按钮＋隔离文件选择结果成功添加第 4 张图。 |
+| 13 张参考管理及输入隔离 | 所有 13 个真实引用对象都经页按钮访问；第 14 张粘贴被消费并显示上限，画板状态未改变；悬浮 × 出现并能删除。 |
+| 默认与小窗视觉 | 验证 1280×704、1280×752、1920×1080、540×460；初始、busy＋长错误状态下模型、比例、提示、参考条、生成按钮完整可见，无滚动找控制。 |
+| 模型鼠标、键盘、弹出列表与缩放 | 鼠标聚焦后键盘输入完整长 ID；失焦从左显示、右省略；真实 ToolTip 事件弹出的文本和两个 tooltip 属性均保留完整 ID；列表鼠标移动后点击选择得到完整值；Tab 失焦、四种尺寸缩放后原值不变。 |
+| API 参数捕获 | UI 真实点击生成后捕获的 `model` 精确等于完整输入 ID，不含展示用省略符；生成失败后生成按钮恢复可用。 |
+| 两模式生成结果 | 美化与参考两模式均只有 2 个结果按钮：左侧次级“覆盖原图”，右侧主按钮“添加到画板”；桌面与 540×460 结果视图均完整。`new_button` 为同一个 `add_button` 的兼容别名，无第三个隐藏结果动作。 |
+| 参考模式新增与防重复 | 实际点击“添加到画板”，素材数量增加 1、字节等于生成结果；重复点击不增加 revision，两保存按钮均禁用。 |
+| 参考模式覆盖、失败回滚、重试 | 在真实隔离 SQLite 中添加历史表 INSERT 失败触发器。点击覆盖后 state、原图字节、history 与操作前一致，两动作恢复可用；移除触发器后点击重试成功，当前素材字节更新、数量不变。 |
+| 原图历史、备份与重启 | 成功覆盖保留完整旧 card、旧图 SHA256、旧原图字节；导出 ZIP 的 history 文件字节等于原图；关闭并重新打开 Storage 后新图和历史保持一致；重复覆盖不增加 revision。 |
+
+截图已实际查看：默认参考卡约 77–80×77，为正方形视觉；540×460 低高度下约 111×76，作为已说明的近正方形压缩形式可接受，保持同排等大且生成按钮完整。主图底部白底翻页箭头与图片有区分，满页时可发现，并已实际通过下一页找到添加入口。
+
+- [默认 0 参考](../output/ai-polish-independent-review/refs-0-desktop.png)、[满 4 格](../output/ai-polish-independent-review/refs-3-desktop.png)、[满页后的添加入口](../output/ai-polish-independent-review/refs-3-next-add.png)。
+- [主角标与页箭头](../output/ai-polish-independent-review/main-badge-pager-full.png)、[悬浮 ×](../output/ai-polish-independent-review/hover-remove-x.png)、[13 参考第 1 页](../output/ai-polish-independent-review/refs-13-page-0.png)。
+- [540×460 busy＋长错误](../output/ai-polish-independent-review/busy-error-540x460.png)、[默认长模型 ID](../output/ai-polish-independent-review/model-idle-1280x752.png)。
+- [参考模式桌面结果](../output/ai-polish-independent-review/reference-result-desktop.png)、[540×460 结果](../output/ai-polish-independent-review/reference-result-540.png)、[覆盖失败后可重试](../output/ai-polish-independent-review/reference-overwrite-failure.png)。
+
+## 003 代码核对与限制
+
+- 卡片共用一个绘制实现，圆角裁剪、边框和自适应图像比例一致；主图角标和额外图删除覆盖层不占行宽。主图固定，额外图加添加 sentinel 按后续 3 个位置分页，保留全部参考数据及 13 张上限。
+- `_request_save` 仍只接受 `new/overwrite`，仍受 session、busy、candidate、重复提交和待提交守卫保护；两模式复用 owner 的原事务保存路径，没有在 UI 层复制存储逻辑。
+- 模型编辑器的省略只发生于失焦绘制，底层 `text/currentText` 未被写成省略值，生成仍读取完整值。聚焦时使用原生 QLineEdit 编辑。
+- 初次独立脚本的列表选择没有先移动 Qt 鼠标，造成 1 个自动化选择失败；补为实际 mouseMove→click 后，同一实现通过。原 [初次日志](../output/ai-polish-independent-review/run-initial.log) 保留；未将其伪装成产品缺陷或删除失败轨迹。
+- 本轮最终只重跑独立相关场景；主控执行的完整 unittest 与最终 UI 组合回归另见交付记录，本节不冒充独立重复执行全套。
+- 物理桌面、硬件 DPI、多显示器和真实云端输出未验证，符合本轮仅 offscreen／合成数据边界；无产品安装、正式入口替换、合并或推送操作。
