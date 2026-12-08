@@ -730,6 +730,7 @@ class AIImageDialog(Modal):
                 control.setToolTip(control.accessibleName())
                 control.setEnabled(enabled)
                 primary.page_controls.append(control)
+                control.show()
         start=self._reference_page*3
         items=self.references+[None]
         self.choose_references_button=button('+\n粘贴/拖入','referencePicker',self.choose_references)
@@ -748,6 +749,7 @@ class AIImageDialog(Modal):
             cell.show()
         for _ in range(4-len(self.reference_tiles)):
             self.refs_layout.addStretch(1)
+        primary.show()
         self._resize_references()
 
     def _page_references(self,delta):
