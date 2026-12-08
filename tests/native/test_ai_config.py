@@ -698,20 +698,58 @@ class MultiProviderSettingsTests(unittest.TestCase):
 
     def test_winerror_transient_replace_retries_without_changing_atomic_contract(self):
         keys = self.seed_keys()
+        before, snapshot = self.store.path.read_bytes(), self.store.snapshot()
+        ciphertexts = json.loads(before)["protected_api_keys"]
+        stale = AppSettings(self.root)
         original = app_settings.os.replace
+        original_sleep = app_settings.time.sleep
         denied = PermissionError(13, "synthetic-secret-must-not-leak")
         denied.winerror = 5
-        count = 0
+        attempts, sleeps = [], []
         def once(*args):
-            nonlocal count
-            count += 1
-            if count == 1:
+            self.assertEqual(self.store.path.read_bytes(), before)
+            self.assertEqual(self.store.snapshot(), snapshot)
+            if not attempts:
+                attempts.append(("injected", 5))
                 raise denied
-            return original(*args)
-        with patch.object(app_settings.os, "replace", side_effect=once):
+            try:
+                result = original(*args)
+            except OSError as exc:
+                attempts.append(("real_failure", getattr(exc, "winerror", None)))
+                raise
+            attempts.append(("success", None))
+            return result
+        def observe_sleep(delay):
+            sleeps.append(delay)
+            original_sleep(delay)
+        with patch.object(app_settings.os, "replace", side_effect=once), \
+                patch.object(app_settings.time, "sleep", side_effect=observe_sleep):
             self.store.update({"selected_provider": "minimax"}, api_keys={"minimax": "synthetic-after-retry"})
-        self.assertEqual(count, 2)
+        # Full-suite Windows runs can add a real scanner denial after the injected one.
+        self.assertEqual(attempts[0], ("injected", 5))
+        self.assertEqual(attempts[-1], ("success", None))
+        self.assertEqual(sum(kind == "injected" for kind, _code in attempts), 1)
+        self.assertEqual(sum(kind == "success" for kind, _code in attempts), 1)
+        for kind, code in attempts[1:-1]:
+            self.assertEqual(kind, "real_failure")
+            self.assertIn(code, (5, 32))
+        self.assertLessEqual(len(attempts), 4)
+        self.assertEqual(sleeps, [0.02, 0.05, 0.1][:len(attempts) - 1])
+        self.assertLessEqual(sum(sleeps), 0.2)
         keys["minimax"] = "synthetic-after-retry"
+        committed = self.store.path.read_bytes()
+        saved = json.loads(committed)
+        self.assertEqual(saved["selected_provider"], "minimax")
+        self.assertEqual(saved["profiles"], snapshot["profiles"])
+        for provider in ("volcengine", "siliconflow"):
+            self.assertEqual(saved["protected_api_keys"][provider], ciphertexts[provider])
+        self.assertNotEqual(saved["protected_api_keys"]["minimax"], ciphertexts["minimax"])
+        loaded = AppSettings(self.root)
+        self.assert_keys(loaded, keys)
+        self.assertEqual(self.store.snapshot(), loaded.snapshot())
+        with self.assertRaises(SettingsError):
+            stale.update({"selected_provider": "siliconflow"}, api_keys={"siliconflow": "synthetic-stale-key"})
+        self.assertEqual(self.store.path.read_bytes(), committed)
         self.assert_keys(AppSettings(self.root), keys)
         self.assertEqual(list(self.root.glob(".app-settings-*.tmp")), [])
 
