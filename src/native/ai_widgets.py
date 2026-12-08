@@ -705,6 +705,12 @@ class AIImageDialog(Modal):
         if self.refs_canvas.height()!=height:self.refs_canvas.setFixedHeight(height)
 
     def _render_references(self):
+        old_picker=getattr(self,'choose_references_button',None)
+        if old_picker is not None and self.refs_layout.indexOf(old_picker)<0:
+            # A full page retains an off-layout add handle for busy state and
+            # next-page access. It must be released just like laid-out cells.
+            old_picker.hide()
+            old_picker.deleteLater()
         while self.refs_layout.count():
             item = self.refs_layout.takeAt(0)
             if item.widget():

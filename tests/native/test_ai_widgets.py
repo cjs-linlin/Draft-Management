@@ -622,6 +622,17 @@ class ImageWidgetsTest(unittest.TestCase):
         self.click(self.dialog.generate_button)
         self.assertEqual(self.client.requests[-1]['model'],full)
 
+    def test_reference_paging_releases_hidden_add_widgets(self):
+        for index in range(3):
+            self.dialog.add_reference_mime(image_mime(image_bytes('#%06x'%((index+1)*111))))
+        self.wait_references()
+        for index in range(16):
+            self.click(self.dialog.reference_tiles[0].page_controls[1 if index%2==0 else 0])
+            APP.sendPostedEvents(None,QtCore.QEvent.Type.DeferredDelete);settle()
+            pickers=[widget for widget in self.dialog.refs_canvas.findChildren(QtWidgets.QPushButton)
+                     if widget.objectName()=='referencePicker']
+            self.assertEqual(pickers,[self.dialog.choose_references_button])
+
 
 if __name__ == '__main__':
     unittest.main()
