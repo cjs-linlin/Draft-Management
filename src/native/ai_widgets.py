@@ -13,12 +13,14 @@ try:
     from .app_settings import RATIO_CHOICES
     from .ai_config import style_entries, style_prompt
     from .ui_controls import ComboBox
+    from .image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
     from .volcengine_images import build_prompt
 except ImportError:
     from ui import Modal, button, STYLE
     from app_settings import RATIO_CHOICES
     from ai_config import style_entries, style_prompt
     from ui_controls import ComboBox
+    from image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
     from volcengine_images import build_prompt
 
 
@@ -293,6 +295,9 @@ class AIImageDialog(Modal):
         self.target = deepcopy(target)
         self.original_bytes = bytes(original_bytes)
         self.settings_store, self.client = settings_store, client
+        self._provider_id='volcengine'
+        self._capability_error=''
+        self._loading_models=False
         self.busy = False
         self.session_active = True
         self.mode = 'beautify'
@@ -446,7 +451,13 @@ class AIImageDialog(Modal):
             parameters.addLayout(box,stretch)
         layout.addLayout(parameters)
         bottom=QtWidgets.QHBoxLayout()
-        self.settings_button = button('接口设置','minor',lambda:self.settings_requested.emit('ai'))
+        bottom.setSpacing(5)
+        self.provider_selector=ComboBox()
+        for key,label in PROVIDER_CHOICES:self.provider_selector.addItem(label,key)
+        self.provider_selector.setAccessibleName('出图平台')
+        self.provider_selector.setMaximumWidth(112)
+        bottom.addWidget(self.provider_selector)
+        self.settings_button = button('设置','minor',lambda:self.settings_requested.emit('ai'))
         bottom.addWidget(self.settings_button)
         self.generate_button = button('生成', 'primary', self.generate)
         bottom.addWidget(self.generate_button,1)
@@ -463,6 +474,9 @@ class AIImageDialog(Modal):
         self.status.hide()
         layout.addWidget(self.status)
         self.body.addWidget(self.tools)
+        self.provider_selector.currentIndexChanged.connect(self._change_provider)
+        self.model.currentTextChanged.connect(self._apply_model_limits)
+        self.ratio.currentIndexChanged.connect(self._refresh_actions)
         self._render_references()
 
     def _reload_styles(self):
@@ -521,14 +535,67 @@ class AIImageDialog(Modal):
             self._set_status('无法读取AI设置', True)
             return
         self._reload_styles()
+        self._provider_id=self._settings.get('selected_provider','volcengine')
+        blocker=QtCore.QSignalBlocker(self.provider_selector)
+        self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
+        del blocker
+        self._load_models()
+
+    def _load_models(self):
+        self._loading_models=True
         current = self._default_model()
         self.model.clear()
-        for value in dict.fromkeys([self._settings.get('generation_model', ''), self._settings.get('refinement_model', '')]):
+        choices=[self._settings.get('generation_model', ''),self._settings.get('refinement_model', '')]
+        if self._provider_id!='volcengine':choices+=PROVIDER_MODELS[self._provider_id]
+        for value in dict.fromkeys(choices):
             if value:
                 self.model.addItem(value)
         self.model.setCurrentText(current)
         index = self.ratio.findData(self._settings.get('default_ratio', 'original'))
         self.ratio.setCurrentIndex(max(0, index))
+        self._loading_models=False
+        self._apply_model_limits()
+        self._refresh_actions()
+
+    def _change_provider(self,*_):
+        provider=self.provider_selector.currentData()
+        if provider==self._provider_id:return
+        if self.busy or self._commit_pending:
+            blocker=QtCore.QSignalBlocker(self.provider_selector)
+            self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
+            return
+        try:
+            self.settings_store.update({'selected_provider':provider})
+            self._settings=deepcopy(self.settings_store.snapshot())
+        except Exception:
+            blocker=QtCore.QSignalBlocker(self.provider_selector)
+            self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
+            self._set_status('无法保存平台选择，请重新打开AI设置',True)
+            return
+        self._provider_id=provider
+        self._load_models()
+        self._render_references()
+
+    def _apply_model_limits(self,*_):
+        if self._loading_models:return
+        old=self._capability_error
+        try:
+            limits=reference_limits(self._provider_id,self.model.currentText().strip())
+            error=('该模型最多接收'+str(limits['max_images'])+'张参考图，请移除多余图片'
+                   if len(self.references)+1>limits['max_images'] else '')
+            self.ratio.setEnabled(not self.busy and not limits['original_ratio_only'])
+            self.ratio.setToolTip('此模型跟随原图比例' if limits['original_ratio_only'] else '')
+            if limits['original_ratio_only']:
+                self.ratio.setCurrentIndex(self.ratio.findData('original'))
+            self.choose_references_button.setEnabled(not self.busy and
+                len(self.references)+len(self._reference_jobs)+1<limits['max_images'])
+        except ValueError as exc:
+            error=str(exc)
+            self.choose_references_button.setEnabled(False)
+            self.ratio.setEnabled(False)
+        self._capability_error=error
+        if error:self._set_status(error,True)
+        elif old and getattr(self,'_status_text','')==old:self._set_status('')
         self._refresh_actions()
 
     def _default_model(self):
@@ -563,10 +630,11 @@ class AIImageDialog(Modal):
         self.busy = busy
         self.generate_button.setText('生成中…' if busy else '生成')
         self.progress.setVisible(busy)
-        for control in [self.prompt, self.model, self.ratio, self.choose_references_button,
+        for control in [self.prompt, self.model, self.ratio, self.choose_references_button,self.provider_selector,
                         *self.mode_buttons.values(), *self.style_buttons.values()]:
             control.setEnabled(not busy)
         self._render_references()
+        self._apply_model_limits()
         self._refresh_actions()
 
     def generate(self):
@@ -575,8 +643,10 @@ class AIImageDialog(Modal):
         if self._reference_jobs:
             self._set_status('正在读取参考图')
             return
+        self._apply_model_limits()
+        if self._capability_error:return
         try:
-            if not self.settings_store.has_api_key():
+            if not self.settings_store.has_api_key(self._provider_id):
                 self._set_status('请先配置API Key', True)
                 self.settings_requested.emit('ai')
                 return
@@ -590,8 +660,8 @@ class AIImageDialog(Modal):
                 self._set_status('单图上限30MiB，合计上限96MiB', True)
                 return
             prompt = build_prompt(self.mode, self.prompt.toPlainText(), style_prompt(config,self.style_id))
-            operation = self.client.generate(endpoint=config['api_endpoint'], api_key=self.settings_store.get_api_key(),
-                                             model=model, prompt=prompt, images=images, ratio=self.ratio.currentData())
+            operation = self.client.generate(endpoint=config['api_endpoint'], api_key=self.settings_store.get_api_key(self._provider_id),
+                                             model=model, prompt=prompt, images=images, ratio=self.ratio.currentData(),provider=self._provider_id)
         except Exception:
             self._set_status('无法开始生成，请检查AI设置', True)
             return
@@ -677,7 +747,7 @@ class AIImageDialog(Modal):
             control.setVisible(has_result)
             control.setEnabled(enabled)
         self.compare_button.setVisible(has_result)
-        self.generate_button.setEnabled(not (self.busy or self._commit_pending))
+        self.generate_button.setEnabled(not (self.busy or self._commit_pending or self._capability_error))
 
     def _compare_start(self):
         self._compare_time.start()
@@ -751,6 +821,7 @@ class AIImageDialog(Modal):
             self.refs_layout.addStretch(1)
         primary.show()
         self._resize_references()
+        if hasattr(self,'model'):self._apply_model_limits()
 
     def _page_references(self,delta):
         self._reference_page+=delta
@@ -778,9 +849,18 @@ class AIImageDialog(Modal):
             self._start_reference_job(path=path)
 
     def _start_reference_job(self, **source):
+        try:
+            maximum=reference_limits(self._provider_id,self.model.currentText().strip())['max_images']
+        except ValueError as exc:
+            self._set_status(str(exc),True)
+            return
+        if len(self.references)+len(self._reference_jobs)+1>=maximum:
+            self._set_status('该模型最多接收'+str(maximum)+'张参考图',True)
+            return
         self._next_reference_token += 1
         worker = _ReferenceLoader(self._next_reference_token, **source)
         self._reference_jobs[worker.token] = worker
+        self._apply_model_limits()
         worker.signals.completed.connect(self._reference_ready)
         QtCore.QThreadPool.globalInstance().start(worker)
 
@@ -793,6 +873,7 @@ class AIImageDialog(Modal):
             self._set_status(result['error'], True)
         else:
             self._append_reference(result['reference'])
+        self._apply_model_limits()
 
     def _append_reference(self, ref):
         if any(existing.data == ref.data for existing in self.references):
