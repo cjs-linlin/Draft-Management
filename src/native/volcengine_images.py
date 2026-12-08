@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import stat
 import threading
+import weakref
 from urllib.parse import urlsplit, urlunsplit
 
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, QRunnable,
@@ -274,7 +275,10 @@ class Operation(QObject):
 
     def __init__(self, client, kind, endpoint, api_key, parameters=None):
         super().__init__(client)
-        self._client = client
+        # Qt already makes the client own this child. A Python child -> parent
+        # strong reference can release the last parent reference while Qt is
+        # handling this child's DeferredDelete, reentering QObject destruction.
+        self._client = weakref.proxy(client)
         self._kind, self._endpoint, self._key = kind, endpoint, api_key
         self._secret = api_key if isinstance(api_key, str) else ""
         self._parameters = parameters
@@ -434,6 +438,10 @@ class Operation(QObject):
             self._limit = MAX_IMAGE_BYTES
             self._send(result, "GET", authenticated=False)
         else:
+            if (isinstance(result, GeneratedImage) and self._secret
+                    and self._secret.encode("utf-8") in result.data):
+                self._finish(error="服务返回的图片内容无效。")
+                return
             if (isinstance(result, dict) and self._secret
                     and any(self._secret in model for model in result.get("models", []))):
                 self._finish(error="模型列表无效，鉴权未确认。")

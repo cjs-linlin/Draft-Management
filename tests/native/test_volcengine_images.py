@@ -4,12 +4,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import ssl
+import struct
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import zlib
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -371,6 +374,51 @@ class NetworkTests(unittest.TestCase):
             self.assertFalse(result)
             self.assertTrue(errors)
             self.assertEqual(len(self.server.records), 1)
+
+    def test_valid_png_credential_reflection_rejected_for_base64_and_download(self):
+        # A real PNG with an otherwise harmless text chunk must not transport
+        # reflected request credentials into the local save/backup pipeline.
+        text = b"Comment\x00" + KEY.encode("ascii")
+        chunk_type = b"tEXt"
+        chunk = (struct.pack(">I", len(text)) + chunk_type + text
+                 + struct.pack(">I", zlib.crc32(chunk_type + text)))
+        reflected = PNG[:33] + chunk + PNG[33:]
+        self.assertEqual(api._inspect_image(reflected, threading.Event()).width, 32)
+        self.server.response = lambda *_: image_response(reflected)
+        result, errors, _ = self.wait(self.generate())
+        self.assertFalse(result)
+        self.assertEqual(errors, ["服务返回的图片内容无效。"])
+
+        def download_response(method, path, body):
+            if path == "/api/v3/images/generations":
+                return json_response({"data": [{"url": self.origin + "/reflected.png"}]})
+            return 200, {"Content-Type": "image/png"}, reflected, 0
+        self.server.response = download_response
+        result, errors, _ = self.wait(self.generate())
+        self.assertFalse(result)
+        self.assertEqual(errors, ["服务返回的图片内容无效。"])
+
+    def test_cancelled_preparation_deferred_delete_in_subprocess(self):
+        # Keep this in a child process: the original parent/child ownership
+        # regression aborted the interpreter rather than raising an exception.
+        script = """
+import sys
+import unittest
+sys.path.insert(0, 'tests/native')
+import test_volcengine_images as n
+from PySide6.QtCore import QEvent
+suite = unittest.TestSuite([n.NetworkTests('test_slow_preparation_cancel_does_not_block_close_or_post')])
+result = unittest.TextTestRunner().run(suite)
+if not result.wasSuccessful():
+    sys.exit(2)
+n.APP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+print('DEFERRED_DELETE_COMPLETED', flush=True)
+"""
+        result = subprocess.run([sys.executable, "-X", "faulthandler", "-c", script],
+                                cwd=Path(__file__).resolve().parents[2],
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("DEFERRED_DELETE_COMPLETED", result.stdout)
 
     def test_cancel_before_start_and_late_response_single_terminal(self):
         operation = self.generate()
