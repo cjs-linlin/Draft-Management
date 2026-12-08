@@ -1,43 +1,64 @@
 # desktop-ai-001 独立测试报告
 
-日期：2026-12-08。角色：独立测试，未参与产品实现。分支：`feature/volcengine-ai-settings`。本批以已集成核心 `c52fac3` 与主控当时未提交的 `ui.py/settings_dialog.py` 为被测对象；尚非最终交付版本。
+日期：2026-12-08。角色：独立测试，未参与产品实现。分支：`feature/volcengine-ai-settings`。最终增量依据：`eec02f0`，此前集成基线`944f8d6`；设置/核心首批基于`c52fac3`与当时主控集成，说明发布与交付路径已在最终源码复验。
 
-## 当前结论
+## 结论
 
-**首批 5 项独立场景通过；整体验收未完成。** 设置/配置、说明格式、部分真实存储事务与恢复/清理保护已实际运行。主控要求在网络与控件已知问题修复后再做最终增量，因此本批没有运行新增的 network/UI 生成整链分组，不能用首批结果替代最终回归。
+**本次独立专项验收13个不同场景全部通过，没有尚未修复的独立测试产品失败。** 可以提交用户在隔离预览中验收；本结论不代表用户已验收、允许正式替换应用或火山云端实际出图已通过。
 
-未接触真实用户库、Key、剪贴板、桌面和正式应用窗口；全部数据生成在 ignored 的 `tests/native/ai-independent-evidence/`。未调用火山云端或付费接口，未改产品源码、现有测试和 Git。只新增独立脚本及本报告。
+全部使用离屏Qt、合成数据、当前用户DPAPI合成Key与loopback HTTP。生成主链只适配ImageClient的endpoint，实际执行生产QtNetwork、响应解析、控件和Storage；未以替换整个存储操作冒充写入。未接触真实用户主库、Key、系统剪贴板、桌面、现用窗口或付费接口。仅新增/修改自身独立测试脚本、ignored证据和本报告，未改产品、原测试或Git。
 
-## 执行与证据
+## 独立执行结果
 
-独立脚本：`tests/native/independent_ai_acceptance.py`。环境为本机 Python 3.14、PySide6/Qt 6.12，`QT_QPA_PLATFORM=offscreen`，使用与正式入口相同的 Microsoft YaHei 字体初始化。
+脚本：`tests/native/independent_ai_acceptance.py`。环境：本机Python 3.14、PySide6/Qt 6.12；`QT_QPA_PLATFORM=offscreen`；使用正式入口的Microsoft YaHei字体。各分组为独立进程，真实素材、SQLite、备份和输出都位于`tests/native/ai-independent-evidence/`。
 
-| 场景 | 结果 | 实际核对 |
+| # | 场景 | 实际验证与结果 |
 | --- | --- | --- |
-| 540×460 设置及取消 | 通过 | 设置图标打开三分区；导航切换；面板492×412、四周24px；保存按钮/导航在可见区域；各区无水平溢出；长内容局部滚动。顶部恰为打开文件夹、复制文件夹路径、复制说明文档。取消不改变配置或草稿 revision。 |
-| 设置保存、DPAPI、重启 | 通过 | 设置UI写入合成Key，真实当前用户DPAPI加密，磁盘不含明文；快照不含密文；备份只有manifest/assets、不含Key/设置；空字段保留、明确清除；风格模板/比例/覆盖偏好/命名/置顶持久化，重新构造应用后仍生效。 |
-| 说明格式及旧协议 | 通过 | 未绑定和已绑定分别遍历分组×绝对路径共8份正文；文字空行与归属保留；未绑定不伪造绝对路径；已绑定按偏好附路径；旧JSON仍是draftbox-ai-index；未同步新revision时导出失败且原文件字节不变。 |
-| 覆盖/恢复事务与历史 | 通过 | 真实SQLite触发器注入历史插入失败，原state/revision/素材不变；成功覆盖保留ID/标题/创建时间并登记history；切分类后存新图仍落原页；删源后陈旧提交拒绝；恢复取消/坏ZIP/revision写入故障不切换；成功恢复epoch递增，恢复前包重新导入可还原；重启和清理后旧图/history仍可定位。 |
-| 保守清理 | 通过 | preview不删除；真实孤儿被删；pin有效时保护旧图，release幂等后可回收；未知文件、活staging、外部硬链接保留；过期revision拒绝执行。 |
+| 1 | 设置540布局与取消 | **通过**。设置图标打开三分区；面板492×412、四周24px，保存/导航完整，无水平溢出，长页局部滚动；顶部恰为打开文件夹、复制文件夹路径、复制说明文档；取消不改配置/revision。 |
+| 2 | 设置DPAPI与重启 | **通过**。UI保存合成Key后真实DPAPI磁盘不含明文，快照无密钥字段，备份无设置/Key；空输入保留、明确清除；模板/比例/覆盖偏好/命名/置顶持久化，重新构造应用仍生效。置顶只验证Qt flag。 |
+| 3 | 说明格式与旧协议 | **通过**。未绑定/绑定分别遍历分组×绝对路径共8份正文，文字空行和归属保留；未绑定不伪造绝对路径，绑定按偏好输出；旧JSON仍为draftbox-ai-index；未同步revision时失败且原输出字节不变。 |
+| 4 | 真实覆盖/恢复事务 | **通过**。真实SQLite触发器注入history失败，原state/revision/素材不变；成功覆盖保留ID/标题/创建时间并有持久history；切分类新图仍落原页；删源拒绝陈旧提交；恢复取消/坏ZIP/revision提交注错保旧；成功epoch递增，恢复前包重新导入可还原，重启+清理后历史原图仍可定位。 |
+| 5 | 清理保护 | **通过**。preview不删；实际孤儿删除；pin保护且release幂等；未知文件、活staging、外部硬链接保留；旧revision清理拒绝。 |
+| 6 | 真实QtNetwork本地服务 | **通过**。14请求，探测只GET`/api/v3/models`、POST=0；401/403/404/405/429/3xx/坏JSON/超限/坏Base64/超时/取消晚到安全单终态，错误无Key/服务正文；3xx不跳转，每操作不重试；有效生成解码真实PNG，单图payload与尺寸合法；PNG元数据反射合成Key被拒绝。 |
+| 7 | AI控件→网络→真实Storage | **通过**。预览/提示/模型焦点的Ctrl+V、Shift+Insert、提示MIME和菜单粘贴只加参考，纯文本正常，画板与revision不变；发送原图第一；生成先预览、对比，显式存新图才入原目标页；参考模式添加到画板；禁重复保存；关闭时真实晚到响应不写库，DeferredDelete不再Fatal。 |
+| 8 | 设置表单完整动作 | **通过**。实际绑定/解除合成目录，选择默认导出后保存对话框以该目录起始；UI探测无POST；绑定后复制/导出正文一致；清理与恢复均验证取消和确认；非空恢复保设置/绑定、epoch关闭旧预览；真实合成MIME粘贴使用时间戳命名。复制使用注入文本接收器，未访问系统剪贴板。最终说明链复验通过。 |
+| 9 | 整合窄窗与9MP异步 | **通过**。1280×820面板1180×780，540×460面板508×428；主控追加的删除/替换文件/打开原文件完整；窄窗AI工具与结果切换，生成/保存可达；实际查看截图。真实3000×3000随机图粘贴调用返回0.0106s，立即关闭0.0006s，线程完成无晚到写入。 |
+| 10 | 合成程序增量更新 | **通过**。实际CLI`--update`、真实隔离runtime verify成功；源码与安装模块hash一致，旧程序有备份，5个数据文件逐字节不变；锁占用/缺模块/复制hash错拒绝；切换后注错回滚程序，数据字节仍不变。已用最终源码复验。 |
+| 11 | 预览启动器与单实例 | **通过**。在完整合成项目副本实际运行启动器并播种2文字/2图、revision=1/空Key；实际app离屏进程第二次启动0退出、原进程保留，`--quit`正常关闭；Preview AppID/标题正确；合成LOCALAPPDATA对应正式data路径被拒绝且未建库。只替换了离屏环境无效的OS窗口属性注册，数据/锁/socket/应用逻辑均真实运行。 |
+| 12 | 说明发布前并发保存 | **通过**。真实renderer完成后暂停发布，另一线程真实save新revision，再释放；旧导出被Storage门闩拒绝，原.md逐字节保留，新草稿仍保存。 |
+| 13 | 说明发布后继续编辑 | **通过**。真实export已发布后暂停Job返回，UI继续编辑并save，再交付回调；输出保持合法已提交快照，新编辑入库，UI正确显示已导出说明文档，不误报失败。 |
 
-执行命令：
+## 复现命令与证据
 
 ```powershell
 python -X utf8 tests/native/independent_ai_acceptance.py --group settings
 python -X utf8 tests/native/independent_ai_acceptance.py --group storage
+python -X utf8 tests/native/independent_ai_acceptance.py --group network
+python -X utf8 tests/native/independent_ai_acceptance.py --group ui
+python -X utf8 tests/native/independent_ai_acceptance.py --group forms
+python -X utf8 tests/native/independent_ai_acceptance.py --group layout
+python -X utf8 tests/native/independent_ai_acceptance.py --group delivery
+python -X utf8 tests/native/independent_ai_acceptance.py --group description-race
 ```
 
-- `tests/native/ai-independent-evidence/20261208-153846/results.json`：设置2项通过；已查看三分区截图，中文、布局和按钮均可读，长页滚动后末端操作可见。
-- `tests/native/ai-independent-evidence/20261208-153846/settings-540-{storage,ai,general}.png`：有效离屏截图。
-- `tests/native/ai-independent-evidence/20261208-153815/results.json`：存储3项通过；同目录包含8份正文JSON、说明Markdown、旧JSON及合成备份/恢复证据。
-- 早期`153803`截图因测试脚本未初始化应用中文字体出现方框，修正测试脚本后已在`153846`重跑，属于测试环境问题，不列产品缺陷。
+证据根目录均为`tests/native/ai-independent-evidence/`，以下每个运行目录的`results.json`记录断言结果与耗时：
 
-## 待最终修复后的增量
+| 有效运行目录 | 内容 |
+| --- | --- |
+| `20261208-153846` | 设置2项；540三分区截图已目视检查。 |
+| `20261208-153815` | 存储3项；8份说明正文、Markdown、旧JSON、覆盖/恢复/清理合成文件。 |
+| `20261208-155841` | 真实AI UI→QtNetwork→Storage整链，宽屏结果截图。 |
+| `20261208-160211` | 整合540/1280的工具及结果4张截图已目视检查，9MP异步与关闭计时。 |
+| `20261208-160705` | 最终说明发布竞态2项。 |
+| `20261208-160724-44976` | 最终设置表单、绑定copy/export链复验。 |
+| `20261208-160724-45600` | 最终网络及PNG合成Key反射复验；`network-requests.json`含无明文Key的请求审计。 |
+| `20261208-160724-37164` | 最终合成CLI更新与预览2项；包含runtime-check/update-report、完整合成数据/程序副本、Preview smoke JSON与进程输出。 |
 
-1. 真QtNetwork到loopback服务的探测、生成、错误分类/正文脱敏、3xx不跳转、超限、超时、取消晚到、请求次数；探测不得POST。
-2. AI预览两模式、主图/参考图顺序、收起与540布局、生成不落库、显式保存的真实Storage副作用、覆盖/添加/重复提交、切页/删源/恢复epoch/关闭晚到。
-3. 使用合成MIME来源替代系统剪贴板的Ctrl+V、Shift+Insert、右键粘贴、拖图与纯文本隔离；不接触用户剪贴板。
-4. 维护确认取消、任务屏障/关闭、同步与保存、备份/恢复/清理并发；旧分类/页面/文字/图片/视频/文件导入行为及默认命名。
-5. 主控最终隔离预览入口与合成增量更新演练、失败回滚。
+测试脚本调试中曾有字体未初始化、重复图片被产品正确去重、在异步链两Job间隙过早断言、子进程cp936/UTF-8输出解码不一致四类测试环境问题，均修正harness后相关场景重跑通过，不列为产品缺陷。早期调试证据保留供追溯，不能替代上述有效运行目录。
 
-网络/控件已知问题由独立审查报告及实现者跟踪，本报告不把尚未独立复现/复验的结论计为本批通过。真实云出图、账号权限/余额和桌面置顶视觉效果仍需用户环境验收，离屏flag与mock均不替代这些结论。
+## 结论边界
+
+本报告独立通过数仅计上述13场景。模块原有测试、主控集成测试和独立审查的更广矩阵由对应报告记录，未加入本报告通过数；本脚本未逐项重复TLS证书、URL下载、所有拖图/输入格式、完整旧视频播放与全部并发故障矩阵。
+
+火山真实鉴权/账号权限/余额/出图质量、桌面置顶观感、真实文件选择器及正式安装入口切换没有在此独立测试中执行。用户明确的隔离分支验收边界保持，未自动更新或关闭现用应用。
+
