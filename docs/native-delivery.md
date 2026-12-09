@@ -60,3 +60,10 @@
 - main合并提交84f2e6b包含火山、MiniMax H3与硅基Qwen Image Edit，智谱官方仅文本因用户限定参考图而暂缓。没有引入文字生图，未更改Storage或草稿格式。
 - 通过--update仅切换程序，26文件SHA256与源码相符；更新前后及启动后正式state/binding/revision、素材表签名不变，原加密设置字节完全保留，sqlite integrity_check=ok。备份在%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-multi-provider-update-20261208-183624；程序备份与安装报告在native-backups/20261208T103624Z-update-a9c31c67。
 - 桌面快捷方式实启PID50132，标题草稿箱、Qt6120QWindowIcon、AppID DraftBox.Native.Desktop，无子进程；桌面/开始菜单/任务栏lnk属性核对通过。本轮未接管鼠标键盘，未发真实云生成请求，未把私人设置/草稿/备份加入Git。
+
+## 2026-12-09 自定义模型透传修复更新
+
+- 按用户“模型ID自己填、平台返回”改为候选仅作建议，取消本地模型白名单与名称推断限制；完整ID及所有参考图按既有平台协议提交，安全展示平台错误。未改配置结构、草稿或事务保存。产品75a578b经功能分支合并1b444b8并推送main；193项最终回归为192通过1跳过，独立增量审查通过，见multi-provider-review.md的005记录。
+- 经用户既有授权正常关闭、完整备份后使用原生--update --no-launch更新。26个程序文件与源码SHA256全部相符；安装器data_unchanged=true；启动后再验数据库完整性、state/绑定/素材签名及加密设置字节均不变。未迁移/重置用户数据，未读取Key明文或沿用预览设置。
+- 原桌面入口已实启PID42448，标题草稿箱、Qt6120QWindowIcon、AppID DraftBox.Native.Desktop，窗口1280级可见、无子进程；桌面/开始菜单/任务栏三个入口属性保留并核对。
+- 私有数据回滚备份：%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-custom-model-update-20261209-101229；旧程序/安装报告：%LOCALAPPDATA%/Programs/DraftBox/native-backups/20261209T021231Z-update-4a4c88c0。证据为output/custom-model-install-*及custom-model-startup.json。未调用真实收费云生图，未接管鼠标键盘。

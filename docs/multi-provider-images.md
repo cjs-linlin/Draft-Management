@@ -13,7 +13,8 @@
 - 最终产品三文件与[独立审查](multi-provider-review.md)记录的SHA256逐一相符，无开放阻断项。193项完整unittest发现并执行，192通过、1跳过，退出0，249.155秒；日志output/custom-model-full-tests.log。网络专项27/27、三平台UI5/5、独立正常app.pyw隔离smoke退出0。
 - 独立审查发现的编码脱敏、HTTP200空结果错误详情和探测误报鉴权已全部修复并复测。最终全量在这些产品修复及测试夹具修正后启动。先前190项通过记录保存在custom-model-prefinal-tests.log；192项中整段lower错误改变合成Key大小写的夹具误报保存在custom-model-intermediate-tests.log，未隐去或算作最终通过。
 - 已实际查看output/custom-model-ui/minimax-custom-ready.png与siliconflow-platform-error.png：自填ID正常、生成启用、参考槽保留、错误回显，底栏完整且没有滚动条；多尺寸及全部平台包含检查由UI回归与独立12组操作共同覆盖。所有图证及云响应为合成数据，不等同真实云端生图。
-- 测试及独立审查完成，待按既有授权合并、推送和更新正式安装；后续发布核验追加于本文件和native-delivery.md。
+- 已按既有授权完成发布：产品提交75a578b，通过1b444b8合并main并推送，远端refs/heads/main与本机合并提交一致。原生--update --no-launch更新后26程序文件全部与合并源码SHA256相符，安装器data_unchanged=true；从原桌面入口正常启动PID42448，草稿箱Qt窗口/AppID正确、无子进程；启动前后数据库完整性ok、state/binding/assets只读签名及app-settings.json加密字节不变，三个既有快捷入口均通过核对。
+- 回滚数据备份：%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-custom-model-update-20261209-101229（10文件逐字节核对）。旧程序/报告：%LOCALAPPDATA%/Programs/DraftBox/native-backups/20261209T021231Z-update-4a4c88c0。证据：output/custom-model-install-before.json、custom-model-install-result.log、custom-model-install-verification.json、custom-model-startup.json。未复制用户预览配置，未将草稿、配置、密钥、日志或备份加入Git。
 
 以下为004历史实现与发布记录，其白名单与按模型限制的约定已被上述005覆盖。
 
