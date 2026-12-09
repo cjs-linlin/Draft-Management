@@ -581,7 +581,7 @@ class AIImageDialog(Modal):
         old=self._capability_error
         try:
             limits=reference_limits(self._provider_id,self.model.currentText().strip())
-            error=('该模型最多接收'+str(limits['max_images'])+'张参考图，请移除多余图片'
+            error=('最多可上传'+str(limits['max_images'])+'张参考图，请移除多余图片'
                    if len(self.references)+1>limits['max_images'] else '')
             self.ratio.setEnabled(not self.busy and not limits['original_ratio_only'])
             self.ratio.setToolTip('此模型跟随原图比例' if limits['original_ratio_only'] else '')

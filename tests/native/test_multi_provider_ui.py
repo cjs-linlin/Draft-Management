@@ -101,7 +101,7 @@ class MultiProviderUI(unittest.TestCase):
         self.assertEqual(loaded.get_api_key('volcengine'),self.keys['volcengine'])
         self.assertEqual(loaded.get_api_key('siliconflow'),self.keys['siliconflow'])
 
-    def test_provider_switch_preserves_images_enforces_limit_and_freezes_credentials(self):
+    def test_provider_switch_preserves_all_images_and_freezes_credentials(self):
         dialog=self.image_dialog()
         self.select(dialog.provider_selector,'minimax')
         self.assertEqual(dialog.model.currentText(),'MiniMax-H3-Image')
@@ -114,19 +114,11 @@ class MultiProviderUI(unittest.TestCase):
         self.assertEqual(len(dialog.references),4)
         self.select(dialog.provider_selector,'siliconflow')
         self.assertEqual(len(dialog.references),4,'switch must not truncate existing references')
-        self.assertFalse(dialog.generate_button.isEnabled())
-        self.assertFalse(dialog.ratio.isEnabled())
-        self.assertEqual(dialog.ratio.currentData(),'original')
-        self.assertIn('最多接收3张',dialog.status.text())
-        while len(dialog.references)>2:
-            candidates=[c for c in dialog.reference_tiles if getattr(c,'reference',None) is not None]
-            if not candidates:
-                QtTest.QTest.mouseClick(dialog.reference_tiles[0].page_controls[0],QtCore.Qt.MouseButton.LeftButton);settle()
-                candidates=[c for c in dialog.reference_tiles if getattr(c,'reference',None) is not None]
-            cell=candidates[0]
-            cell.setFocus();QtTest.QTest.keyClick(cell,QtCore.Qt.Key.Key_Delete);settle()
         self.assertTrue(dialog.generate_button.isEnabled())
-        self.assertFalse(dialog.choose_references_button.isEnabled())
+        self.assertTrue(dialog.ratio.isEnabled())
+        self.assertEqual(dialog.ratio.currentData(),'original')
+        self.assertTrue(dialog.generate_button.isEnabled())
+        self.assertTrue(dialog.choose_references_button.isEnabled())
         expected=[dialog.original_bytes]+[ref.data for ref in dialog.references]
         QtTest.QTest.mouseClick(dialog.generate_button,QtCore.Qt.MouseButton.LeftButton);settle()
         request=self.client.requests[-1]
@@ -144,18 +136,39 @@ class MultiProviderUI(unittest.TestCase):
         self.assertTrue(dialog.add_button.isVisible())
         self.assertEqual(AppSettings(self.store.data_dir).snapshot()['selected_provider'],'siliconflow')
 
-    def test_unknown_models_and_extra_paste_are_rejected_without_dropping_existing(self):
+    def test_custom_models_are_editable_and_submitted_with_references(self):
         dialog=self.image_dialog()
-        self.select(dialog.provider_selector,'siliconflow')
-        dialog.model.setCurrentText('Qwen/Qwen-Image-Edit');settle()
-        self.assertFalse(dialog.choose_references_button.isEnabled())
+        # image_dialog configures its own synthetic Volcengine credential.
+        self.keys['volcengine']='synthetic-ui-only-key'
         mime=QtCore.QMimeData();mime.setImageData(QtGui.QImage.fromData(self.generated.data))
         self.assertTrue(dialog.add_reference_mime(mime));settle()
-        self.assertEqual(dialog.references,[])
-        dialog.model.setCurrentText('glm-image');settle()
-        self.assertFalse(dialog.generate_button.isEnabled())
-        dialog.generate();settle()
-        self.assertEqual(self.client.requests,[])
+        settle(lambda:not dialog._reference_jobs)
+        self.assertEqual(len(dialog.references),1)
+        evidence=EVIDENCE.parent/'custom-model-ui'
+        evidence.mkdir(parents=True,exist_ok=True)
+        for provider,model in [('minimax','image-01-live'),('siliconflow','custom/image-next-v9'),
+                               ('volcengine','ep-user-custom-v9')]:
+            self.select(dialog.provider_selector,provider)
+            dialog.model.setFocus();dialog.model.lineEdit().selectAll()
+            QtTest.QTest.keyClicks(dialog.model.lineEdit(),model);settle()
+            self.assertEqual(dialog.model.currentText(),model)
+            self.assertTrue(dialog.generate_button.isEnabled())
+            self.assertTrue(dialog.ratio.isEnabled())
+            self.assertNotIn('已确认',dialog.status.text())
+            self.assertTrue(dialog.choose_references_button.isEnabled())
+            dialog.grab().save(str(evidence/f'{provider}-custom-ready.png'))
+            QtTest.QTest.mouseClick(dialog.generate_button,QtCore.Qt.MouseButton.LeftButton);settle()
+            request=self.client.requests[-1]
+            self.assertEqual(request['model'],model)
+            self.assertEqual(request['provider'],provider)
+            self.assertEqual(request['api_key'],self.keys[provider])
+            self.assertEqual(request['images'],[dialog.original_bytes,dialog.references[0].data])
+            operation=self.client.operations[-1]
+            operation.failed.emit('服务请求失败（HTTP 400）。 平台返回：ModelNotFound：自定义模型未开通')
+            operation.finished.emit();settle()
+            self.assertIn('ModelNotFound',dialog._status_text)
+            self.assertTrue(dialog.generate_button.isEnabled())
+            dialog.grab().save(str(evidence/f'{provider}-platform-error.png'))
         self.assertNotIn('zhipu',[dialog.provider_selector.itemData(i) for i in range(dialog.provider_selector.count())])
 
     def test_settings_and_panel_all_providers_fit_one_screen(self):

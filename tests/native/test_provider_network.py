@@ -3,6 +3,7 @@ import base64
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import ssl
 import struct
 import tempfile
@@ -10,7 +11,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import zlib
 
 import test_volcengine_images as fixtures
@@ -177,16 +178,40 @@ class ProviderNetworkTests(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(set(json.loads(self.server.records[0][3])), {"model", "prompt", "image"})
 
-    def test_unsupported_models_counts_ratios_and_empty_references_have_zero_posts(self):
+    def test_custom_model_ids_and_all_references_reach_each_platform(self):
+        images = [fixtures.png(128 + index, 128) for index in range(5)]
+        for provider in MODELS:
+            for model in ('user/model-next-v7', 'image-01-live'):
+                self.server.records = []
+                self.server.response = lambda *_, provider=provider: self.inline_response(provider)
+                results, errors, _ = self.wait(self.generate(provider, model=model, images=images))
+                self.assertFalse(errors)
+                self.assertEqual(results[0].data, PNG)
+                self.assertEqual(len(self.server.records), 1)
+                payload = json.loads(self.server.records[0][3])
+                self.assertEqual(payload['model'], model)
+                values = (payload['images'] if provider == 'minimax' else payload['image']
+                          if provider == 'volcengine' else [payload['image']] +
+                          [payload[f'image{index}'] for index in range(2, 6)])
+                actual = [base64.b64decode((value['image_url'] if isinstance(value, dict) else value).split(',')[1])
+                          for value in values]
+                self.assertEqual(actual, images)
+
+    def test_siliconflow_selected_ratio_is_submitted_for_server_validation(self):
+        self.server.response = lambda *_: self.inline_response('siliconflow')
+        results, errors, _ = self.wait(self.generate('siliconflow', model='custom-image-v9', ratio='16:9'))
+        self.assertFalse(errors)
+        self.assertTrue(results)
+        payload = json.loads(self.server.records[0][3])
+        width, height = map(int, payload['image_size'].split('x'))
+        self.assertLess(abs(width / height - 16 / 9), .01)
+
+    def test_invalid_inputs_and_unimplemented_platforms_have_zero_posts(self):
         requests = [("minimax", dict(images=[PNG] * 15)),
-                    ("minimax", dict(model="image-01")),
-                    ("minimax", dict(model="unverified-model")),
                     ("minimax", dict(ratio="99:1")),
-                    ("siliconflow", dict(images=[PNG] * 4)),
-                    ("siliconflow", dict(model="Qwen/Qwen-Image-Edit", images=[PNG] * 2)),
-                    ("siliconflow", dict(model="Qwen/Qwen-Image")),
-                    ("siliconflow", dict(model="unverified-model")),
-                    *[("siliconflow", dict(ratio=ratio)) for ratio in api._RATIOS],
+                    ("siliconflow", dict(images=[PNG] * 15)),
+                    *[(provider, dict(model=model)) for provider in MODELS
+                      for model in ('', 'bad\nmodel')],
                     *[(provider, dict(images=[])) for provider in MODELS]]
         for provider, changes in requests:
             results, errors, _ = self.wait(self.generate(provider, **changes))
@@ -199,6 +224,58 @@ class ProviderNetworkTests(unittest.TestCase):
             self.assertFalse(results)
             self.assertTrue(errors)
             self.wait(self.client.probe(**arguments))
+        self.assertEqual(self.server.records, [])
+
+    def test_platform_errors_display_real_message_and_code_without_retry(self):
+        responses = [fixtures.json_response({'error': {'code': 'ModelNotFound', 'message': 'Unknown model custom-v9'}}, 400),
+                     fixtures.json_response({'code': 20012, 'message': '当前模型不支持参考图'}, 422),
+                     fixtures.json_response({'error': {'message': 'Model unavailable'}}),
+                     fixtures.json_response({'data': [{'error': {'code': 'blocked', 'message': 'Image declined'}}]}),
+                     fixtures.json_response({'base_resp': {'status_code': 1004, 'status_msg': '平台鉴权失败'}}),
+                     fixtures.json_response({'code': 'ModelNotFound', 'message': 'CUSTOM MODEL IS UNAVAILABLE', 'data': []})]
+        for response, expected in zip(responses, ('ModelNotFound', '当前模型不支持参考图', 'Model unavailable',
+                                                  'Image declined', '平台鉴权失败', 'CUSTOM MODEL IS UNAVAILABLE')):
+            self.server.records = []
+            self.server.response = lambda *_, response=response: response
+            results, errors, _ = self.wait(self.generate(model='user-custom-v9'))
+            self.assertFalse(results)
+            self.assertIn(expected, errors[0])
+            self.assertEqual(len(self.server.records), 1)
+
+    def test_platform_error_reflection_is_redacted_and_plain_text(self):
+        for status in (200, 400):
+            self.server.response = lambda *_, status=status: fixtures.json_response(
+                {'error': {'code': KEY, 'message': '<b>invalid</b>\nBearer ' + KEY}}, status)
+            results, errors, _ = self.wait(self.generate(model='custom-v9'))
+            self.assertFalse(results)
+            self.assertNotIn(KEY, errors[0])
+            self.assertNotIn('<', errors[0])
+            self.assertNotIn('\n', errors[0])
+
+    def test_encoded_key_variants_and_long_errors_never_leak_credentials(self):
+        secret = 'sk-005+secret/KEY=='
+        standard = base64.b64encode(secret.encode()).decode()
+        urlsafe = base64.urlsafe_b64encode(secret.encode()).decode()
+        percent_lower = lambda value: re.sub(r'%[0-9A-F]{2}', lambda match: match[0].lower(), value)
+        variants = {secret, quote(secret), percent_lower(quote(secret)), quote(quote(secret)), percent_lower(quote(secret, safe='')),
+                    quote(secret, safe='').replace('%2B', '%2b'), standard, standard.rstrip('='),
+                    urlsafe, urlsafe.rstrip('='), percent_lower(quote(standard, safe=''))}
+        for status in (200, 400):
+            for value in variants:
+                self.server.response = lambda *_, value=value, status=status: fixtures.json_response(
+                    {'error': {'message': 'invalid ' + value + ' ' + 'detail ' * 200}}, status)
+                results, errors, _ = self.wait(self.generate(model='custom-v9', api_key=secret))
+                self.assertFalse(results)
+                self.assertNotIn(secret, errors[0])
+                self.assertNotIn(value, errors[0])
+                self.assertIn('[已隐藏]', errors[0])
+                self.assertLessEqual(len(errors[0]), 500)
+
+    def test_invalid_unicode_credential_finishes_without_post(self):
+        results, errors, finished = self.wait(self.generate(api_key='invalid\ud800credential'))
+        self.assertFalse(results)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(len(finished), 1)
         self.assertEqual(self.server.records, [])
 
     def test_all_providers_normalize_base64_and_credential_free_url_downloads(self):
@@ -273,6 +350,23 @@ class ProviderNetworkTests(unittest.TestCase):
                 expected = "/api/v3/models" if provider == "volcengine" else "/v1/models"
                 self.assertEqual([(r[0], r[1]) for r in self.server.records], [("GET", expected)])
                 self.assertNotIn("X-Enable-Watermark", self.server.records[0][2])
+
+    def test_probe_http_200_business_failure_is_not_authenticated(self):
+        for provider in MODELS:
+            for document in ({'code': 401, 'message': 'API key invalid', 'data': []},
+                             {'code': 'Unauthorized', 'message': 'API key invalid', 'data': [{'id': 'model'}]}):
+                self.server.records = []
+                self.server.response = lambda *_, document=document: fixtures.json_response(document)
+                results, errors, _ = self.wait(self.client.probe(provider=provider,
+                    endpoint=self.endpoint(provider), api_key=KEY))
+                self.assertFalse(results)
+                self.assertIn('API key invalid', errors[0])
+                self.assertEqual([record[0] for record in self.server.records], ['GET'])
+            self.server.response = lambda *_: fixtures.json_response({'data': []})
+            results, errors, _ = self.wait(self.client.probe(provider=provider,
+                endpoint=self.endpoint(provider), api_key=KEY))
+            self.assertFalse(errors)
+            self.assertEqual(results, [{'authenticated': True, 'models': []}])
 
     def test_all_provider_download_redirects_stop_without_forwarding_credentials(self):
         for provider in MODELS:

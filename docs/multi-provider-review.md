@@ -66,3 +66,48 @@
 已实际查看 [MiniMax 小窗设置](../output/multi-provider-independent-review/settings-minimax-540x460.png)、[硅基默认设置](../output/multi-provider-independent-review/settings-siliconflow-1280x704.png)、[硅基小窗 busy＋长错误](../output/multi-provider-independent-review/panel-busy-siliconflow-540x460.png)、[MiniMax 默认面板](../output/multi-provider-independent-review/panel-busy-minimax-1280x752.png)。平台名称完整，底栏操作清楚，生成按钮未裁切；未发现基础对齐、间距或组件问题。
 
 未访问生产 APPDATA 或用户已使用的 preview/data/Key，没有真实云端收费生成，没有桌面鼠标键盘接管或正式安装。本结论不证明真实账户权限、服务端可用性或云端视觉效果。真实自签名证书、超大图、下载重定向等更广边界由主控现有回归覆盖，本独立脚本只报告上述实跑项；源代码核对未发现放宽 TLS、重定向、独立下载管理器、凭据清理或取消守卫。
+
+---
+
+# desktop-ai-005 自填模型 ID 透传独立增量审查（2026-12-09）
+
+本节独立于 004 历史。005 的用户指令“模型id这种我自己填，平台做返回就好”覆盖旧白名单、按模型名限制参考数量和强制比例的要求；本次没有按旧白名单判定回归。
+
+受审分支 `fix/custom-model-pass-through`，基线 `f12d21b421978cd79de82da638e524b521c910c7`，对象为最终工作树差异。独立审查者未参与实现，除追加本节外未改产品、测试或其他项目文件，没有提交、部署或访问真实 data/Key。独立脚本、合成数据及截图均使用 TemporaryDirectory，按本轮写入边界检查后清理，没有新增永久 output 证据。
+
+## 005 结论
+
+**最终产品增量独立审查通过，无仍开放的阻断项。** 初审确认一项 P1 凭据编码回显问题和 HTTP 200 业务错误处理的 P2 缺口，均已由主控修复并经独立真实 QtNetwork 复测闭环。主控全量测试、提交、合并和安装结果另行记录，不能用早于安全修复的全量结果代替最终版本。
+
+最终受审产品文件 SHA256：
+
+| 文件 | SHA256 |
+| --- | --- |
+| `src/native/ai_widgets.py` | `6CC7E1C3FD2674B5D9C233D0C00BB378CBF4C6FC4986AC9A41A7D6D5097DCB83` |
+| `src/native/image_platforms.py` | `AE0CA3388FD64BF1B302582FEA00E9B53035CB84476EF1952CF5F18EC1B9B330` |
+| `src/native/volcengine_images.py` | `7B31FF9D3386CD7D90FECA8C9826D34B8601344614DB6C1641C13E980AAE5B6D` |
+
+## 005 确认问题与闭环
+
+| 问题 | 初审复现及影响 | 最终复测 |
+| --- | --- | --- |
+| P1，`_public_error` URL/Base64 脱敏不全 | 合法合成 Key `sk-005+secret/KEY==` 的小写 percent 编码、`quote(secret)` 默认保留 `/` 的部分编码，以及无 padding Base64 未被完整替换。实际 HTTP 400 和 HTTP 200 错误路径会将可解码恢复 Key 的字符串显示出来。第一轮修复后，默认保留 `/` 的变体仍实际泄露，因此继续阻断并补修。 | 先隐藏明文及标准/URL-safe Base64 的有/无 padding 表示，再做有界 percent 规范化并重复隐藏，最后才截断。实际 HTTP 400/200 × 8 种变体共 16 组全部通过，每组只有一条 POST；原值、编码值均不再显示。 |
+| P2，HTTP 200 生成业务错误详情丢失 | `{'code':'ModelNotFound','message':'CUSTOM MODEL IS UNAVAILABLE','data':[]}` 只显示泛化的“服务未返回单张图片”，没有平台真正的 code/message；硅基 `images:[]` 同类。 | 三平台均实际返回真实 code/message，不生成错误候选，不重试。 |
+| P2，同一业务错误覆盖遗漏 probe | 三平台 GET 返回 `{'code':401,'message':'API key invalid','data':[]}`，甚至有有效 models 时，原路径都可能发出 `authenticated=True`，在设置页误报鉴权通过。 | 在集合与 probe 校验前统一识别显式根业务失败。三平台各测空列表失败、有模型失败、正常无 code/error 空列表成功，共 9 组通过；仍只有 GET。 |
+
+这些问题的修复未改 Key 存储、草稿、保存事务、默认 Endpoint 或平台协议路由。
+
+## 005 独立执行与证据
+
+- 实际读取了 `reference_limits` → AI 模型/参考/比例状态 → `generate` → 平台 payload → `_parse_response`/HTTP 失败 → `_response_error` → `_public_error` → UI 状态的调用链。候选列表只作建议；应用仍保留总 14 张、大小、格式与安全边界。没有因自填 ID 静默删图或退回建议模型。
+- 初始相关平台网络 24 项及多平台 UI 5 项，独立运行 29 项全部通过，22.369 秒。测试截图目录重定向到 TemporaryDirectory，使用 `python -B` 避免写入项目缓存。
+- 最终相关组合实际运行 32 项：31 项通过，1 项加载了旧测试夹具的整段 `.lower()` 变体，错误地将 Key 中的 `KEY` 改为 `key` 后仍要求出现隐藏标记。该字符串已不是原 Key 的等价 URL 编码。主控将夹具改为只降低 `%HH` 大小写，未为此改变产品；独立重新运行该项通过，1.500 秒。没有将这次测试夹具失败写成产品泄露或隐去结果。
+- 另做独立实际 HTTP 透传：三平台分别使用 `image-01-live`、`custom/image-next-v9`、旧 SeedEdit ID，14 张不同尺寸合成图片逐字节核对顺序，模型值不变、原图始终第 1 张；16:9 也进入请求，硅基显式提交 `image_size`。三个实际 POST 均通过，未使用捕获 Client 冒充 HTTP。
+- 独立错误变体验证使用自选合成 Key，覆盖明文、默认保留 `/` 的 quote、只降低 percent 大小写、双层 quote、标准/URL-safe Base64 各有/无 padding。16 组 HTTP 400/200 回显验证全部通过。并实际验证无效 surrogate Key 能安全失败并 finished，不出现挂起。
+- 独立真实 Qt UI 12 组：1280×704、1280×752、1920×1080、540×460 × 三平台。实际键入自填/旧 SeedEdit ID、选择 16:9、点击生成，捕获完整 ID 与全部 14 张输入；不误禁生成或比例。注入长平台失败反馈后可再次生成，模型、比例、提示、平台、设置、生成按钮全部完整包含。1280 与 540 截图已实际查看，没有发现裁切、重叠或基础对齐问题。截图仅在本轮 TemporaryDirectory 中保留至检查完成。
+
+相关单测包含 TLS、取消、重定向停止、下载无 Key、响应边界和无收费重试；本次代码核对这些保护仍在原请求/终止路径。错误只从有限结构化字段提取，控制字符和 HTML 括号按纯文本处理，详情长度有界，并在 Key 清理前脱敏。未发现额外需修的输入或生命周期问题。
+
+## 005 限制与交付边界
+
+以上仅使用合成 Key/图片、TemporaryDirectory、Qt offscreen 与 loopback；未接管桌面，未访问生产 APPDATA 或用户预览 data，未调用真实付费云。独立测试不证明实际账号开通情况或云端画面效果。最终工作树通过本轮独立审查；正式提交、最终完整回归与用户已授权的合并/推送/原生更新由主控完成并追加发布证据。

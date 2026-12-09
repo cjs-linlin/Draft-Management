@@ -9,8 +9,9 @@ import math
 from pathlib import Path
 import stat
 import threading
+import unicodedata
 import weakref
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, QRunnable,
                             QThreadPool, QTimer, QUrl, Signal, Slot)
@@ -175,10 +176,6 @@ def _prepare_reference_payload(provider, parameters, cancelled):
         raise _SafeError("参考图片须为1至14张。")
     if ratio != "original" and ratio not in _RATIOS:
         raise _SafeError("图片比例无效。")
-    if provider == "volcengine" and model == _SEEDEDIT and (len(images) != 1 or ratio != "original"):
-        raise _SafeError("SeedEdit仅支持单张参考图并跟随原图比例。")
-    if provider == "volcengine" and model.startswith("doubao-seedream-5-") and len(images) > 10:
-        raise _SafeError("该Seedream模型最多支持10张参考图片。")
     try:
         limits = reference_limits(provider, model)
     except ValueError as exc:
@@ -206,8 +203,6 @@ def _prepare_reference_payload(provider, parameters, cancelled):
             raise _SafeError("MiniMax参考图片须为128至8192像素且长宽比不超过4:1。")
         if provider == "minimax" and inspected.extension not in ("jpg", "png", "webp"):
             raise _SafeError("MiniMax参考图片仅支持JPEG、PNG或WEBP。")
-        if provider == "volcengine" and model == _SEEDEDIT and (len(data) > 10 * 1024 * 1024 or inspected.extension not in ("jpg", "png")):
-            raise _SafeError("SeedEdit仅支持10MB以内的JPEG或PNG图片。")
         primary = primary or inspected
         # Chunking prevents a long Base64 call from holding the interpreter during close.
         blocks = []
@@ -219,13 +214,18 @@ def _prepare_reference_payload(provider, parameters, cancelled):
     payload = {"model": model, "prompt": prompt}
     if provider == "volcengine":
         payload.update(response_format="b64_json", watermark=False,
-                       size="adaptive" if model == _SEEDEDIT else _seedream_size(primary.width, primary.height, ratio))
+                       size="adaptive" if model == _SEEDEDIT and ratio == 'original'
+                       else _seedream_size(primary.width, primary.height, ratio))
     elif provider == "minimax":
         aspect = primary.width / primary.height if ratio == "original" else _RATIOS[ratio]
         if not 1 / 3 <= aspect <= 3:
             raise _SafeError("MiniMax输出比例须在1:3至3:1之间，请选择其他比例。")
         payload.update(response_format="url", n=1,
                        size=_seedream_size(primary.width, primary.height, ratio))
+    elif provider == "siliconflow" and ratio != "original":
+        # Never silently ignore the user's explicit ratio. The service decides
+        # whether the configured model accepts image_size.
+        payload['image_size'] = _seedream_size(primary.width, primary.height, ratio)
     if provider == "volcengine" and model in _SEEDREAM4:
         payload.update(size=_seedream_size(primary.width, primary.height, ratio),
                        sequential_image_generation="disabled", stream=False)
@@ -261,6 +261,49 @@ def _prepare_reference_payload(provider, parameters, cancelled):
     return body
 
 
+def _response_error(document):
+    """Extract structured error fields, never raw HTML or whole responses."""
+    if not isinstance(document, dict):
+        return document if isinstance(document, str) and len(document) <= 65536 else ''
+    error = document.get('error')
+    source = error if isinstance(error, dict) else document
+    base = document.get('base_resp')
+    if isinstance(base, dict) and base.get('status_code'):
+        source = {'message': base.get('status_msg'), 'code': base.get('status_code')}
+    message = error if isinstance(error, str) else source.get('message', source.get('detail'))
+    code = source.get('code')
+    values = [str(code)] if isinstance(code, (str, int)) and not isinstance(code, bool) else []
+    if isinstance(message, str):
+        values.append(message)
+    if any(len(value) > 65536 for value in values):
+        return '平台返回的错误详情过长。'
+    return '：'.join(values)
+
+
+def _public_error(message, secret):
+    # Redact before truncation so a long reflected key cannot leak a prefix.
+    if secret:
+        values = {secret}
+        # Invalid caller input must still terminate safely, including surrogates.
+        if len(secret) <= 8192 and all(33 <= ord(c) <= 126 for c in secret):
+            for encoder in (base64.b64encode, base64.urlsafe_b64encode):
+                encoded = encoder(secret.encode('ascii')).decode('ascii')
+                values.update((encoded, encoded.rstrip('=')))
+        for _ in range(3):
+            for value in sorted(values, key=len, reverse=True):
+                message = message.replace(value, '[已隐藏]')
+            # Normalize partial/mixed-case percent encoding, including the common
+            # quote() form that preserves '/'. Raw secrets are hidden first.
+            decoded = unquote(message)
+            if decoded == message:
+                break
+            message = decoded
+        for value in sorted(values, key=len, reverse=True):
+            message = message.replace(value, '[已隐藏]')
+    message = ''.join(' ' if unicodedata.category(c).startswith('C') else c for c in message)
+    return ' '.join(message.split()).replace('<', '‹').replace('>', '›')[:500]
+
+
 def _parse_response(raw, is_probe, cancelled, provider="volcengine"):
     if cancelled.is_set():
         raise _SafeError("已取消。")
@@ -269,6 +312,16 @@ def _parse_response(raw, is_probe, cancelled, provider="volcengine"):
     except (ValueError, TypeError, RecursionError):
         raise _SafeError("服务返回了无效的JSON。") from None
     collection = "images" if provider == "siliconflow" and not is_probe else "data"
+    if isinstance(document, dict):
+        base = document.get('base_resp')
+        code = document.get('code')
+        business_error = (bool(document.get('error')) or
+                          isinstance(base, dict) and base.get('status_code') not in (None, 0, '0') or
+                          code not in (None, 0, '0', 200, '200', 'OK', 'ok', 'success', 'SUCCESS'))
+        if business_error or not isinstance(document.get(collection), list):
+            detail = _response_error(document)
+            if detail or business_error:
+                raise _SafeError('平台返回：' + (detail or '服务返回失败状态。'))
     if not isinstance(document, dict) or not isinstance(document.get(collection), list):
         raise _SafeError("服务返回内容不完整。")
     items = document[collection]
@@ -279,8 +332,16 @@ def _parse_response(raw, is_probe, cancelled, provider="volcengine"):
             raise _SafeError("模型列表无效，鉴权未确认。")
         return {"authenticated": True, "models": [item["id"] for item in items]}
     if len(items) != 1 or not isinstance(items[0], dict):
+        if not items:
+            detail = _response_error(document)
+            if detail:
+                raise _SafeError('平台返回：' + detail)
         raise _SafeError("服务未返回单张图片。")
     item = items[0]
+    if item.get('error'):
+        detail = _response_error({'error': item['error']})
+        if detail:
+            raise _SafeError('平台返回：' + detail)
     if "b64_json" in item:
         value = item["b64_json"]
         if not isinstance(value, str) or len(value) > (MAX_IMAGE_BYTES + 2) // 3 * 4:
@@ -472,6 +533,13 @@ class Operation(QObject):
                         404: "服务地址不存在或不支持检测，鉴权未确认。",
                         405: "该服务不支持此操作，鉴权未确认。", 429: "请求受限，请稍后手动重试。"}.get(status)
                        or ("服务要求重定向，连接已停止。" if 300 <= status < 400 else f"服务请求失败（HTTP {status}）。"))
+            if self._kind != 'download' and status >= 400 and len(self._buffer) <= 65536:
+                try:
+                    detail = _response_error(json.loads(self._buffer))
+                except (ValueError, TypeError, RecursionError):
+                    detail = ''
+                if detail:
+                    message += ' 平台返回：' + detail
             self._finish(error=message)
             return
         if reply.error() != QNetworkReply.NetworkError.NoError or not isinstance(status, int):
@@ -514,6 +582,7 @@ class Operation(QObject):
     def _finish(self, *, result=None, error=""):
         if self._terminal:
             return
+        error = _public_error(error, self._secret)
         self._terminal = True
         self._cancelled.set()
         self._key, self._secret, self._parameters = "", "", None
