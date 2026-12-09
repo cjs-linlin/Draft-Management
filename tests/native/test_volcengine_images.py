@@ -341,10 +341,14 @@ class NetworkTests(unittest.TestCase):
         with patch.object(api, "MAX_IMAGE_BYTES", len(PNG) - 1):
             self.wait(self.generate())
         self.assertEqual(self.server.records, [])
-        self.wait(self.generate(model=api._SEEDEDIT, images=[PNG, PNG]))
-        self.wait(self.generate(model=api._SEEDEDIT, ratio="1:1"))
-        self.wait(self.generate(model="doubao-seedream-5-5-261028", images=[PNG] * 11))
-        self.assertEqual(self.server.records, [])
+        # Model capabilities now belong to the server, including known names.
+        for changes in [dict(model=api._SEEDEDIT, images=[PNG, PNG]),
+                        dict(model=api._SEEDEDIT, ratio="1:1"),
+                        dict(model="doubao-seedream-5-5-261028", images=[PNG] * 11)]:
+            result, errors, _ = self.wait(self.generate(**changes))
+            self.assertTrue(result)
+            self.assertFalse(errors)
+        self.assertEqual(len(self.server.records), 3)
         self.wait(self.generate(model=api._SEEDEDIT))
         payload = json.loads(self.server.records[-1][3])
         self.assertEqual(payload["size"], "adaptive")
