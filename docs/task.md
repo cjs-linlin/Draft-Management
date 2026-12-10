@@ -6,7 +6,8 @@
 - 已将ui-design V1.9最新tokens/components/loaders与字体许可实体同步到src/native/ui-kit，重新生成摘要；sync-ui-kit --check一致，源码内部临时库启动通过。
 - 发布前42项相关原生回归全部通过，见本机output/interaction-feedback/publish-regression.log；母版19项落盘回归通过。此前完整224项文件访问错误及9项定向复测事实保留，不以此轮42项冒充全量重跑。
 - 补入design/ui-validation的合成实测截图，GitHub可直接浏览；不提交output、用户草稿、Key、运行日志或临时测试目录。
-- 合并目标：feature/ui-workspace-iteration → main，origin为cjs-linlin/Draft-Management；最终提交结果在本节后续收尾登记。
+- 已完成本地合并：功能提交4dec4b0，feature/ui-workspace-iteration → main的合并提交5e20399；origin为cjs-linlin/Draft-Management。合并后的功能树与已验证分支一致。
+- 同步来源为ui-design功能提交0839100（其默认分支合并提交e20803e）。仓库新增.gitattributes保留摘要所需原始字节；两个提交在core.autocrlf=true的隔离重新检出中，三份CSS及字体/许可逐字节一致，草稿箱内部临时库启动通过，证据见本机output/interaction-feedback/git-checkout-verification.json。
 
 ## desktop-ui-004：风格一屏与全工具交互反馈（2026-12-10）
 
