@@ -29,7 +29,13 @@ import xml.etree.ElementTree as ET
 PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_SOURCE = PROJECT / "src/native"
 REQUIRED = ("app.pyw", "ui.py", "storage.py", "migration.py", "legacy_export.js", "windows_integration.py",
-            "app_settings.py", "ai_config.py", "image_platforms.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py")
+            "app_settings.py", "ai_config.py", "image_platforms.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py",
+            "theme.py", "window_chrome.py", "ui_baseline.py", "interaction_feedback.py")
+UI_KIT_FILES = frozenset((
+    "ui-kit/tokens.css", "ui-kit/components.css", "ui-kit/loaders.css",
+    "ui-kit/README.md", "ui-kit/assets/fonts/Inter-latin-1.woff2", "ui-kit/assets/fonts/OFL.txt",
+    "ui-kit.css", "theme-override.css", "theme-spec.json",
+))
 PROTOCOL_KEY = r"Software\Classes\draftbox-folder"
 
 
@@ -330,19 +336,27 @@ def validate_svg(path: Path, source: Path) -> None:
 
 
 def validate_source(source: Path) -> list[Path]:
-    for name in REQUIRED:
+    for name in (*REQUIRED, *UI_KIT_FILES):
         if not (source / name).is_file():
             raise RuntimeError(f"原生程序不完整：缺少 {name}")
     files = []
     for path in source.rglob("*"):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             raise RuntimeError("程序源目录不接受符号链接")
-        if path.is_file() and "__pycache__" not in path.parts and path.suffix.lower() in {".py", ".pyw", ".ico", ".js", ".svg"}:
+        if path.is_file() and "__pycache__" not in path.parts and (path.suffix.lower() in {".py", ".pyw", ".ico", ".js", ".svg"} or path.relative_to(source).as_posix() in UI_KIT_FILES):
             if path.suffix.lower() in {".py", ".pyw"}:
                 compile(path.read_text(encoding="utf-8-sig"), str(path), "exec")
             if path.suffix.lower() == ".svg":
                 validate_svg(path, source)
             files.append(path)
+    spec = json.loads((source / 'theme-spec.json').read_text(encoding='utf-8'))
+    manifest = spec.get('baseline', spec)['files']
+    listed = {item['path'] for item in manifest}
+    if not UI_KIT_FILES - {'theme-spec.json', 'theme-override.css'} <= listed <= UI_KIT_FILES - {'theme-spec.json'}:
+        raise RuntimeError('界面基线清单不完整或包含未受管文件')
+    for item in manifest:
+        if digest(source / item['path']) != item['sha256']:
+            raise RuntimeError('界面基线摘要不一致：' + item['path'])
     ui_source = '\n'.join(path.read_text(encoding='utf-8-sig') for path in files if path.suffix.lower() in {'.py','.pyw'})
     required_icons = set(re.findall(r"glyph\s*=\s*['\"]([a-z0-9-]+)['\"]", ui_source))
     required_icons.update(re.findall(r"icon\(['\"]([a-z0-9-]+)['\"]\)", ui_source))

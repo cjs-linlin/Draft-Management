@@ -10,20 +10,31 @@ from PySide6 import QtCore, QtWidgets
 try:
     from .app_settings import RATIO_CHOICES, SettingsError
     from .ai_config import style_entries
-    from .ui_controls import ComboBox, SegmentedChoice
+    from .ui_controls import CheckBox, ComboBox, SegmentedChoice, SettingsPageHeader, StatusPill
+    from .ui_baseline import pixels
+    from .interaction_feedback import install_list_feedback
     from .image_platforms import PROVIDER_CHOICES, default_profiles
     from .ui import Modal, button, HIDDEN_BAR
 except ImportError:
     from app_settings import RATIO_CHOICES, SettingsError
     from ai_config import style_entries
-    from ui_controls import ComboBox, SegmentedChoice
+    from ui_controls import CheckBox, ComboBox, SegmentedChoice, SettingsPageHeader, StatusPill
+    from ui_baseline import pixels
+    from interaction_feedback import install_list_feedback
     from image_platforms import PROVIDER_CHOICES, default_profiles
     from ui import Modal, button, HIDDEN_BAR
 
 
 class SettingsDialog(Modal):
+    SECTIONS = (
+        ('storage', '存储与导出', 'folder', '管理保存目录、完整备份与说明文档。'),
+        ('ai', 'AI 接口设置', 'link', '配置服务商、模型与图片生成偏好。'),
+        ('styles', '风格预设', 'image', '管理风格名称与提示词模板。'),
+        ('general', '常规与效率', 'settings', '设置窗口行为、命名方式与空间维护。'),
+    )
+
     def __init__(self, owner, section='storage'):
-        super().__init__(owner, '设置', min(920, owner.width()-48))
+        super().__init__(owner, '设置', full_page=True)
         self.owner = owner
         self.store = owner.settings_store
         self.values = deepcopy(self.store.snapshot())
@@ -35,110 +46,197 @@ class SettingsDialog(Modal):
         self._clear_key = False
         self._style_id = None
         self.styles = style_entries(self.values)[:-1]
-        self._style_page = 0
         self._loading_style = False
-        self.panel.setMaximumHeight(max(300, owner.height()-48))
-        self.setObjectName('settingsOverlay')
-        self.panel.setStyleSheet('''
-            QLineEdit#field {padding:4px 7px;min-height:18px;}
-            QPushButton {padding:4px 8px;min-height:18px;}
-            QPushButton#aiChoice:checked {background:#e6eefc;color:#225287;border-color:#81a7d9;}
-            QListWidget {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:8px;outline:0;padding:3px;}
-            QListWidget::item {padding:5px;border:0;border-radius:5px;}
-            QListWidget::item:selected {background:#e6eefc;color:#225287;}
-            QPlainTextEdit {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:8px;padding:8px;}
-            QCheckBox {spacing:8px;padding:3px 0;}
-            QPushButton#settingsNav {text-align:left;border:0;background:transparent;padding:10px 8px;}
-            QPushButton#settingsNav:checked {background:#e6eefc;color:#225287;font-weight:600;}
-            QLabel#settingsSection {font-weight:600;color:#354763;}
-        ''')
-        body = QtWidgets.QWidget()
-        body.setMinimumHeight(0)
-        self.body = body
-        self.panel_layout.setContentsMargins(18,14,18,14)
-        self.panel_layout.setSpacing(10)
-        self.content.setSpacing(6)
-        self.layout().setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
-        layout = QtWidgets.QHBoxLayout(body)
-        layout.setContentsMargins(0,0,0,0)
+        # Appearance is supplied by the project ui-kit's native adapter.
+        # This module owns page structure and business state only.
+        self.panel.setProperty('uiClass', 'settings-page')
+        self.title.setObjectName('settingsPageTitle')
+        self.back_button.setObjectName('pageBack')
+        self.back_button.setAccessibleName('返回')
+        self.heading.setSpacing(8)
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.panel_layout.setContentsMargins(16, 16, 16, 16)
+        self.panel_layout.setSpacing(0)
+        self.body = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(self.body)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        navigation = QtWidgets.QWidget()
+        navigation = QtWidgets.QFrame(objectName='settingsNavigation')
         self.navigation_panel = navigation
-        navigation.setFixedWidth(112 if owner.width()<700 else 140)
         nav = QtWidgets.QVBoxLayout(navigation)
-        nav.setContentsMargins(0,0,0,0)
-        nav.setSpacing(5)
+        nav.setContentsMargins(12, 12, 12, 12)
+        nav.setSpacing(0)
+        self.panel_layout.removeItem(self.heading)
+        nav.addLayout(self.heading)
+        nav.addSpacing(pixels('l5-nav-heading-gap'))
+        navigation_list=QtWidgets.QWidget()
+        nav_items=QtWidgets.QVBoxLayout(navigation_list)
+        nav_items.setContentsMargins(0,0,0,0)
+        nav_items.setSpacing(pixels('l5-nav-item-gap'))
         self.navigation = {}
         self.stack = QtWidgets.QStackedWidget()
         self.stack.setMinimumWidth(0)
-        for index,(key,label) in enumerate((('storage','存储与导出'),('ai','AI 接口设置'),('styles','风格预设'),('general','常规与效率'))):
-            control = button(label, 'settingsNav', lambda checked=False,i=index:self.select_section(i))
+        self.stack.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
+                                 QtWidgets.QSizePolicy.Policy.Ignored)
+        for index,(key,label,glyph,_) in enumerate(self.SECTIONS):
+            control = button(label, 'settingsNav', lambda checked=False,i=index:self.select_section(i), glyph=glyph)
             control.setCheckable(True)
-            nav.addWidget(control)
+            control.setAccessibleName(label)
+            control.setIconSize(QtCore.QSize(16, 16))
+            control.setFixedHeight(pixels('l5-nav-item-height'))
+            nav_items.addWidget(control)
             self.navigation[key] = control
+        nav.addWidget(navigation_list)
         nav.addStretch()
         layout.addWidget(navigation)
-        layout.addWidget(self.stack,1)
-        self.content.addWidget(body,1)
+        form = QtWidgets.QFrame(objectName='settingsForm')
+        self.form_layout = QtWidgets.QVBoxLayout(form)
+        self.form_layout.setContentsMargins(0, 0, 0, 0)
+        self.form_layout.setSpacing(0)
+        self.section_header = SettingsPageHeader()
+        self.form_layout.addWidget(self.section_header)
+        self.content_scroll = QtWidgets.QScrollArea(objectName='settingsContent')
+        self.content_scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.content_scroll.setWidgetResizable(True)
+        self.content_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
+        self.content_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
+        self.content_scroll.setWidget(self.stack)
+        # QScrollArea.setWidget enables palette filling by default. The shared
+        # settingsForm island supplies the surface for this single scroll area.
+        self.stack.setAutoFillBackground(False)
+        self.content_scroll.viewport().setAutoFillBackground(False)
+        self.form_layout.addWidget(self.content_scroll, 1)
+        layout.addWidget(form, 1)
+        self.content.addWidget(self.body, 1)
+        self.panel_layout.setStretchFactor(self.content, 1)
+        self.page_layouts = []
+        self.form_groups = {}
         self._build_storage()
         self._build_ai()
         self._build_styles()
         self._build_general()
-        self.status = QtWidgets.QLabel()
+        self.status = QtWidgets.QLabel(objectName='settingsStatus')
         self.status.setFixedHeight(20)
         self.status.setMinimumWidth(0)
-        self.status.setStyleSheet('color:#9c4141;')
+        self.status.setProperty('uiTone', 'danger')
         self.status.hide()
-        self.content.addWidget(self.status)
-        self.footer.addWidget(button('取消', callback=self.reject))
-        self.save_button = button('保存', 'primary', self.save)
+        self.form_layout.addWidget(self.status)
+        footer = QtWidgets.QFrame(objectName='settingsFooter')
+        self.panel_layout.removeItem(self.footer)
+        self.footer.setContentsMargins(16, 12, 16, 12)
+        footer.setLayout(self.footer)
+        self.form_layout.addWidget(footer)
+        self.cancel_button = button('取消', callback=self.reject)
+        self.footer.addWidget(self.cancel_button)
+        self.save_button = button('保存设置', 'primary', self.save)
         self.footer.addWidget(self.save_button)
         self.select_section(tuple(self.navigation).index(section) if section in self.navigation else 0)
         if getattr(self.store,'load_error',''):
             self.show_error(self.store.load_error)
-        self.owner.installEventFilter(self)
+        for control in self.stack.findChildren(QtWidgets.QWidget):
+            control.installEventFilter(self)
+        self._adapt_layout()
 
-    def _page(self):
-        canvas = QtWidgets.QWidget(objectName='settingsPage')
-        canvas.setStyleSheet('QWidget#settingsPage {background:white;}')
+    def _page(self, section, maximum_width=600):
+        canvas = QtWidgets.QWidget()
         canvas.setMinimumSize(0, 0)
-        layout = QtWidgets.QVBoxLayout(canvas)
-        layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(6)
+        outer = QtWidgets.QHBoxLayout(canvas)
+        form = QtWidgets.QWidget()
+        form.setMaximumWidth(maximum_width)
+        form.setMinimumWidth(0)
+        layout = QtWidgets.QVBoxLayout(form)
+        layout.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(form, 1)
+        outer.addStretch()
         self.stack.addWidget(canvas)
+        self.page_layouts.append((outer, layout))
+        self.form_groups[section] = []
         return layout
+
+    def _adapt_layout(self):
+        narrow = self.width() < 700
+        self.navigation_panel.setFixedWidth(144 if narrow else 220)
+        self.navigation_panel.layout().setContentsMargins(8 if narrow else 12, 16, 8 if narrow else 12, 16)
+        self.panel_layout.setContentsMargins(16,16,16,16)
+        self.body.layout().setSpacing(12)
+        self.footer.setContentsMargins(pixels('l5-body-pad-x'),16,pixels('l5-body-pad-x'),16)
+        for outer, layout in self.page_layouts:
+            outer.setContentsMargins(pixels('l5-body-pad-x'),pixels('l5-body-pad-y'),
+                                     pixels('l5-body-pad-x'),pixels('l5-body-pad-y'))
+            layout.setSpacing(pixels('l5-group-gap'))
+        if self.stack.currentIndex() == 2:
+            self._refresh_style_tooltips()
+        self._update_content_height()
+
+    def _update_content_height(self):
+        page = self.stack.currentWidget()
+        if page is not None:
+            page.layout().activate()
+            # The style editor is a viewport-filling workspace: only its list
+            # and text editor scroll, while both bottom actions stay visible.
+            self.stack.setMinimumHeight(0 if self.stack.currentIndex()==2
+                                        else max(0, page.minimumSizeHint().height()))
+
+    def _ensure_visible(self, control):
+        if self._alive and self.stack.isAncestorOf(control):
+            # QScrollArea.ensureWidgetVisible follows a line editor's cursor
+            # rectangle; that can leave its border clipped at the viewport.
+            # Keep the entire shared-height control in view instead.
+            bar=self.content_scroll.verticalScrollBar()
+            top=control.mapTo(self.stack,QtCore.QPoint()).y()
+            height=self.content_scroll.viewport().height()
+            margin=pixels('l5-label-gap')
+            if control.height()+margin*2 > height:
+                bar.setValue(top-margin)
+            elif top < bar.value()+margin:
+                bar.setValue(top-margin)
+            elif top+control.height() > bar.value()+height-margin:
+                bar.setValue(top+control.height()-height+margin)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.panel.setFixedSize(min(920, max(300, self.width()-48)), max(280, min(600, self.height()-48)))
-        if hasattr(self, 'navigation_panel'):
-            self.navigation_panel.setFixedWidth(112 if self.width()<700 else 140)
-        if hasattr(self, 'style_list'):
-            self._render_style_list()
+        if hasattr(self, 'save_button'):
+            self._adapt_layout()
 
     def eventFilter(self, watched, event):
-        kind=event.type()
-        if watched is self.owner and self._alive and kind in (QtCore.QEvent.Type.Resize,QtCore.QEvent.Type.Move):
-            self.setGeometry(QtCore.QRect(self.owner.mapToGlobal(QtCore.QPoint()),self.owner.size()))
-        elif hasattr(self,'style_list') and watched is self.style_list.viewport() and kind==QtCore.QEvent.Type.Resize:
-            self._render_style_list()
-        return super().eventFilter(watched,event)
+        if watched is getattr(self, '_style_viewport', None) and self._alive and event.type() == QtCore.QEvent.Type.Resize:
+            self._refresh_style_tooltips()
+        elif self._alive and event.type() == QtCore.QEvent.Type.LayoutRequest and watched is self.stack.currentWidget():
+            self._update_content_height()
+        elif self._alive and event.type() == QtCore.QEvent.Type.FocusIn:
+            self._ensure_visible(watched)
+        return super().eventFilter(watched, event)
 
     @staticmethod
     def _field(label, control):
-        box=QtWidgets.QWidget()
+        box=QtWidgets.QWidget(objectName='settingsGroup')
         box.setMinimumWidth(0)
+        box.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
         layout=QtWidgets.QVBoxLayout(box)
         layout.setContentsMargins(0,0,0,0)
-        layout.setSpacing(3)
-        layout.addWidget(QtWidgets.QLabel(label,objectName='settingsSection'))
-        layout.addWidget(control)
+        layout.setSpacing(pixels('l5-label-gap'))
+        caption = QtWidgets.QLabel(label,objectName='settingsSection')
+        caption.setBuddy(control)
+        layout.addWidget(caption)
+        if control.maximumWidth() < 600:
+            layout.addWidget(control,alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+        else:
+            layout.addWidget(control)
         return box
 
+    def _add_group(self, page, section, group, stretch=0):
+        self.form_groups[section].append(group)
+        page.addWidget(group, stretch)
+        return group
+
     @staticmethod
-    def _label(layout, text):
-        value=QtWidgets.QLabel(text,objectName='settingsSection')
-        layout.addWidget(value)
+    def _row():
+        box=QtWidgets.QWidget()
+        box.setMinimumWidth(0)
+        layout=QtWidgets.QHBoxLayout(box)
+        layout.setContentsMargins(0,0,0,0)
+        layout.setSpacing(pixels('l5-label-gap'))
+        return box, layout
 
     @staticmethod
     def _line(text='', placeholder=''):
@@ -159,58 +257,67 @@ class SettingsDialog(Modal):
         return widget
 
     def _build_storage(self):
-        page=self._page()
+        page=self._page('storage')
         self.root_path=self._line()
         self.root_path.setReadOnly(True)
-        self.refresh_binding()
-        page.addWidget(self._field('数据保存目录',self.root_path))
-        controls=QtWidgets.QHBoxLayout()
+        data_controls=QtWidgets.QWidget()
+        data_layout=QtWidgets.QVBoxLayout(data_controls)
+        data_layout.setContentsMargins(0,0,0,0)
+        data_layout.setSpacing(pixels('l5-label-gap'))
+        root_row, controls=self._row()
+        controls.addWidget(self.root_path, 1)
         self.change_root_button=button('更换目录',callback=self.choose_root)
         self.unlink_button=button('解除绑定',callback=self.unlink_root)
-        self.unlink_button.setEnabled(bool(self.owner.store.binding))
         controls.addWidget(self.change_root_button)
-        controls.addWidget(self.unlink_button)
-        controls.addStretch()
-        page.addLayout(controls)
-        self._label(page,'默认导出位置')
+        data_layout.addWidget(root_row)
+        binding_row, binding=self._row()
+        self.binding_status = StatusPill('未绑定')
+        binding.addWidget(self.binding_status)
+        self.unlink_button.setObjectName('minor')
+        binding.addWidget(self.unlink_button)
+        binding.addStretch()
+        data_layout.addWidget(binding_row)
+        self._add_group(page,'storage',self._field('数据保存目录',data_controls))
+        self.refresh_binding()
         self.export_path=self._line(self.values['export_directory'],'每次选择')
-        export_row=QtWidgets.QHBoxLayout()
+        export_controls, export_row=self._row()
         export_row.addWidget(self.export_path,1)
-        export_row.addWidget(button('选择目录',callback=self.choose_export_directory))
-        page.addLayout(export_row)
-        self._label(page,'备份与恢复')
-        backup=QtWidgets.QHBoxLayout()
+        self.choose_export_button=button('选择目录',callback=self.choose_export_directory)
+        export_row.addWidget(self.choose_export_button)
+        self._add_group(page,'storage',self._field('默认导出位置',export_controls))
+        backup_controls, backup=self._row()
         self.export_backup_button=button('导出备份',callback=self.owner.export_backup)
         self.restore_button=button('导入恢复备份',callback=self.owner.restore_backup)
         backup.addWidget(self.export_backup_button)
         backup.addWidget(self.restore_button)
         backup.addStretch()
-        page.addLayout(backup)
-        self._label(page,'说明文档格式')
-        self.absolute_paths=QtWidgets.QCheckBox('附带绝对路径')
+        self._add_group(page,'storage',self._field('备份与恢复',backup_controls))
+        self.absolute_paths=CheckBox('附带绝对路径')
         self.absolute_paths.setChecked(self.values['description_include_absolute_paths'])
-        self.grouped=QtWidgets.QCheckBox('按分组排版')
+        self.grouped=CheckBox('按分组排版')
         self.grouped.setChecked(self.values['description_grouped'])
-        options=QtWidgets.QHBoxLayout()
-        options.setSpacing(6)
+        description_controls=QtWidgets.QWidget()
+        description_layout=QtWidgets.QVBoxLayout(description_controls)
+        description_layout.setContentsMargins(0,0,0,0)
+        description_layout.setSpacing(pixels('l5-label-gap'))
+        options_row, options=self._row()
+        options.setSpacing(16)
         options.addWidget(self.absolute_paths)
         options.addWidget(self.grouped)
         options.addStretch()
-        page.addLayout(options)
-        page.addWidget(button('导出说明文档',callback=self.owner.export_index),alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+        description_layout.addWidget(options_row)
+        self.export_description_button=button('导出说明文档',callback=self.owner.export_index)
+        description_layout.addWidget(self.export_description_button,alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+        self._add_group(page,'storage',self._field('说明文档格式',description_controls))
         page.addStretch()
 
     def _build_ai(self):
-        page=self._page()
-        heading=QtWidgets.QHBoxLayout()
-        heading.addWidget(QtWidgets.QLabel('API Key',objectName='settingsSection'),1)
+        page=self._page('ai')
         self.provider_selector=self._combo(PROVIDER_CHOICES,self._provider_id)
         self.provider_selector.setAccessibleName('API平台')
-        self.provider_selector.setFixedWidth(150)
-        heading.addWidget(self.provider_selector)
-        page.addLayout(heading)
-        key_row=QtWidgets.QHBoxLayout()
-        key_row.setSpacing(5)
+        self.provider_selector.setFixedWidth(pixels('l5-select-width'))
+        self._add_group(page,'ai',self._field('服务商/平台',self.provider_selector))
+        key_controls, key_row=self._row()
         self.api_key=self._line(placeholder='已保存' if self.store.has_api_key() else '输入 API Key')
         self.api_key.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.api_key.setMaxLength(4096)
@@ -219,27 +326,29 @@ class SettingsDialog(Modal):
         self.probe_button=button('测试连接',callback=self.test_connection)
         key_row.addWidget(self.probe_button)
         key_row.addWidget(button('清除',callback=self.clear_api_key))
-        page.addLayout(key_row)
+        self._add_group(page,'ai',self._field('API Key',key_controls))
         self.endpoint=self._line(self.values['api_endpoint'])
-        page.addWidget(self._field('Endpoint',self.endpoint))
+        self._add_group(page,'ai',self._field('Endpoint',self.endpoint))
         self.model=self._line(self.values['generation_model'])
         self.refinement_model=self._line(self.values['refinement_model'],'留空使用默认模型')
-        models=QtWidgets.QHBoxLayout()
-        models.setSpacing(10)
+        model_controls, models=self._row()
         models.addWidget(self._field('默认生图模型',self.model),1)
         models.addWidget(self._field('精修模型（可选）',self.refinement_model),1)
-        page.addLayout(models)
-        choices=QtWidgets.QHBoxLayout()
-        choices.setSpacing(10)
+        model_controls.setObjectName('settingsGroup')
+        model_controls.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Fixed)
+        self._add_group(page,'ai',model_controls)
+        choice_controls, choices=self._row()
         self.ratio=self._combo(RATIO_CHOICES,self.values['default_ratio'])
         self.beautify_save=SegmentedChoice((('new','存为新图'),('overwrite','覆盖原图')),self.values['default_beautify_save'])
         choices.addWidget(self._field('默认比例',self.ratio),1)
         choices.addWidget(self._field('美化默认保存',self.beautify_save),1)
-        page.addLayout(choices)
-        self.probe_status=QtWidgets.QLabel()
+        choice_controls.setObjectName('settingsGroup')
+        choice_controls.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Fixed)
+        self._add_group(page,'ai',choice_controls)
+        self.probe_status=QtWidgets.QLabel(objectName='settingsHint')
         self.probe_status.setMinimumWidth(0)
-        self.probe_status.setFixedHeight(20)
-        self.probe_status.setStyleSheet('color:#61748e;')
+        self.probe_status.setWordWrap(True)
+        self.probe_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
         page.addWidget(self.probe_status)
         page.addStretch()
         self._load_provider()
@@ -273,55 +382,70 @@ class SettingsDialog(Modal):
         self._load_provider()
 
     def _build_styles(self):
-        page=self._page()
+        page=self._page('styles',820)
         columns=QtWidgets.QHBoxLayout()
-        columns.setSpacing(12)
+        columns.setSpacing(pixels('gap-section'))
         left=QtWidgets.QWidget()
-        left.setMinimumWidth(95)
+        left.setMinimumWidth(140)
         left.setMaximumWidth(180)
         items=QtWidgets.QVBoxLayout(left)
         items.setContentsMargins(0,0,0,0)
-        items.setSpacing(5)
-        self.style_list=QtWidgets.QListWidget()
+        items.setSpacing(pixels('l5-label-gap'))
+        self.style_list=QtWidgets.QListWidget(objectName='settingsStyleList')
+        install_list_feedback(self.style_list)
         self.style_list.setMinimumSize(0,0)
+        self.style_list.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Ignored)
         self.style_list.setVerticalScrollBarPolicy(HIDDEN_BAR)
         self.style_list.setHorizontalScrollBarPolicy(HIDDEN_BAR)
+        self.style_list.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.style_list.currentItemChanged.connect(self.change_style)
         items.addWidget(self.style_list,1)
-        self.add_style_button=button('+ 新增风格',callback=self.add_style)
-        items.addWidget(self.add_style_button)
+        self.add_style_button=button('新增',callback=self.add_style,glyph='plus')
         actions=QtWidgets.QHBoxLayout()
-        actions.setSpacing(3)
-        self.style_previous=button('‹',callback=lambda:self._page_styles(-1))
-        self.style_next=button('›',callback=lambda:self._page_styles(1))
+        actions.setSpacing(pixels('l5-label-gap'))
         self.delete_style_button=button('删除',callback=self.delete_style)
-        actions.addWidget(self.style_previous)
-        actions.addWidget(self.style_next)
+        self.delete_style_button.setProperty('uiRole','danger')
+        for control in (self.add_style_button,self.delete_style_button):
+            control.setMinimumWidth(0)
+            control.setFixedHeight(pixels('h-md'))
+            control.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,QtWidgets.QSizePolicy.Policy.Fixed)
+        actions.addWidget(self.add_style_button,1)
         actions.addWidget(self.delete_style_button,1)
         items.addLayout(actions)
         columns.addWidget(left,1)
-        right=QtWidgets.QVBoxLayout()
-        right.setSpacing(5)
+        right_panel = QtWidgets.QWidget()
+        right_panel.setMinimumWidth(0)
+        right_panel.setMaximumWidth(600)
+        right=QtWidgets.QVBoxLayout(right_panel)
+        right.setContentsMargins(0,0,0,0)
+        right.setSpacing(pixels('l5-group-gap'))
         self.style_name=self._line()
         self.style_name.setMaxLength(max(32767,max((len(v['name']) for v in self.styles),default=0)))
         self.style_name.textEdited.connect(self._rename_selected)
-        right.addWidget(self._field('风格名称',self.style_name))
-        self._label(right,'提示词模板')
-        self.style_editor=QtWidgets.QPlainTextEdit()
-        self.style_editor.setMinimumSize(0,30)
+        name_group=self._field('风格名称',self.style_name)
+        right.addWidget(name_group)
+        self.style_editor=QtWidgets.QPlainTextEdit(objectName='field')
+        self.style_editor.setMinimumSize(0,0)
+        self.style_editor.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Ignored)
         self.style_editor.setVerticalScrollBarPolicy(HIDDEN_BAR)
         self.style_editor.setHorizontalScrollBarPolicy(HIDDEN_BAR)
-        right.addWidget(self.style_editor,1)
-        columns.addLayout(right,2)
+        template_group=self._field('提示词模板',self.style_editor)
+        template_group.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
+        template_group.layout().setStretch(1,1)
+        right.addWidget(template_group,1)
+        self.form_groups['styles'].extend((name_group,template_group))
+        columns.addWidget(right_panel,2)
+        columns.addStretch()
         page.addLayout(columns,1)
         self._render_style_list()
-        self.style_list.viewport().installEventFilter(self)
+        self._style_viewport = self.style_list.viewport()
+        self._style_viewport.installEventFilter(self)
 
     def _rename_selected(self, name):
         current=self.style_list.currentItem()
         if current and self._style_id!='none':
             current.setText(name or '未命名风格')
-            current.setToolTip(name)
+            self._refresh_style_tooltips()
 
     def _flush_style(self):
         if self._style_id and self._style_id!='none':
@@ -330,37 +454,30 @@ class SettingsDialog(Modal):
                 item['name']=self.style_name.text()
                 item['prompt']=self.style_editor.toPlainText()
 
-    def _style_capacity(self):
-        return max(1, self.style_list.viewport().height()//30)
+    def _refresh_style_tooltips(self):
+        if not hasattr(self,'style_list'):
+            return
+        available=max(0,self.style_list.viewport().width()-20)
+        metrics=self.style_list.fontMetrics()
+        for row in range(self.style_list.count()):
+            item=self.style_list.item(row)
+            item.setToolTip(item.text() if metrics.horizontalAdvance(item.text())>available else '')
 
     def _render_style_list(self, select=None):
         self._flush_style()
         entries=self.styles+[{'id':'none','name':'无','prompt':''}]
-        capacity=self._style_capacity()
-        if select:
-            index=next((i for i,v in enumerate(entries) if v['id']==select),0)
-            self._style_page=index//capacity
-        self._style_page=min(self._style_page,(len(entries)-1)//capacity)
         self._loading_style=True
         self.style_list.clear()
-        start=self._style_page*capacity
-        for entry in entries[start:start+capacity]:
+        for entry in entries:
             item=QtWidgets.QListWidgetItem(entry['name'] or '未命名风格')
             item.setData(QtCore.Qt.ItemDataRole.UserRole,entry['id'])
-            item.setToolTip(entry['name'])
-            item.setSizeHint(QtCore.QSize(0,30))
+            item.setSizeHint(QtCore.QSize(0,pixels('h-md')+pixels('l5-nav-item-gap')))
             self.style_list.addItem(item)
         self._loading_style=False
         chosen=next((i for i in range(self.style_list.count()) if self.style_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole)==(select or self._style_id)),0)
         self._style_id=None
         self.style_list.setCurrentRow(chosen)
-        self.style_previous.setEnabled(start>0)
-        self.style_next.setEnabled(start+capacity<len(entries))
-
-    def _page_styles(self, delta):
-        self._flush_style()
-        self._style_page+=delta
-        self._render_style_list()
+        self._refresh_style_tooltips()
 
     def add_style(self):
         modal=Modal(self,'新增风格',360)
@@ -392,23 +509,30 @@ class SettingsDialog(Modal):
             self._render_style_list()
 
     def _build_general(self):
-        page=self._page()
-        self._label(page,'窗口行为')
-        self.always_on_top=QtWidgets.QCheckBox('窗口置顶')
+        page=self._page('general')
+        self.always_on_top=CheckBox('窗口置顶')
         self.always_on_top.setChecked(self.values['always_on_top'])
-        page.addWidget(self.always_on_top)
-        self._label(page,'粘贴图片命名')
+        self._add_group(page,'general',self._field('窗口行为',self.always_on_top))
         self.naming=self._combo((('sequence','序号命名'),('timestamp','时间戳命名')),self.values['paste_image_naming'])
-        page.addWidget(self.naming)
-        self._label(page,'空间维护')
+        self.naming.setFixedWidth(pixels('l5-select-width'))
+        self._add_group(page,'general',self._field('粘贴图片命名',self.naming))
         self.cleanup_button=button('清理孤儿文件与临时缓存',callback=self.owner.cleanup_storage)
-        page.addWidget(self.cleanup_button,alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+        maintenance, maintenance_row=self._row()
+        maintenance_row.addWidget(self.cleanup_button)
+        maintenance_row.addStretch()
+        self._add_group(page,'general',self._field('空间维护',maintenance))
         page.addStretch()
 
     def select_section(self,index):
         self.stack.setCurrentIndex(index)
+        if 0 <= index < len(self.SECTIONS):
+            _, title, _, subtitle=self.SECTIONS[index]
+            self.section_header.setSection(title,subtitle)
         for i,control in enumerate(self.navigation.values()):
             control.setChecked(i==index)
+        if hasattr(self, 'content_scroll'):
+            self._update_content_height()
+            self.content_scroll.verticalScrollBar().setValue(0)
 
     def change_style(self,*_):
         if self._loading_style:
@@ -434,8 +558,11 @@ class SettingsDialog(Modal):
         self.root_path.setText(binding['path'] if binding else '')
         self.root_path.setPlaceholderText('尚未设置')
         self.root_path.setCursorPosition(0)
-        if hasattr(self,'unlink_button'):
+        if hasattr(self, 'binding_status'):
+            self.binding_status.setText('已绑定' if binding else '未绑定')
+            self.binding_status.setTone('done' if binding else 'draft')
             self.unlink_button.setEnabled(bool(binding))
+            self.unlink_button.setVisible(bool(binding))
 
     def choose_root(self):
         current=self.owner.store.binding
@@ -455,7 +582,9 @@ class SettingsDialog(Modal):
         self.show_status(message,True)
 
     def show_status(self,message,error=False):
-        self.status.setStyleSheet('color:#9c4141;' if error else 'color:#547398;')
+        self.status.setProperty('uiTone', 'danger' if error else 'muted')
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
         self.status.setToolTip(str(message))
         self.status.setText(self.status.fontMetrics().elidedText(str(message),QtCore.Qt.TextElideMode.ElideRight,self.stack.width()))
         self.status.show()
@@ -521,7 +650,6 @@ class SettingsDialog(Modal):
 
     def done(self,result):
         self._alive=False
-        self.owner.removeEventFilter(self)
         if self._probe:
             self._probe.cancel()
             self._probe=None

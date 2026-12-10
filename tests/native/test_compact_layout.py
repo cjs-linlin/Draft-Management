@@ -60,20 +60,22 @@ class CompactLayout(unittest.TestCase):
         dialog.save();settle()
         self.assertEqual(AppSettings(self.store.data_dir).snapshot()['styles'],[])
 
-    def test_many_styles_are_paged_and_dynamic_panel_routes_manage(self):
+    def test_many_styles_scroll_in_settings_and_dynamic_panel_routes_manage(self):
         styles=[{'id':f'custom{i}','name':f'风格 {i}','prompt':f'独立提示词{i}'} for i in range(24)]
         self.window.settings_store.update({'styles':styles})
         self.window.resize(540,460);settle()
         settings=self.window.show_settings('styles');settle()
         reached=set()
-        while True:
-            self.assertEqual(settings.style_list.verticalScrollBar().maximum(),0)
-            self.assertEqual(settings.style_list.horizontalScrollBar().maximum(),0)
-            for i in range(settings.style_list.count()):
-                reached.add(settings.style_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole))
-                self.assertTrue(settings.style_list.viewport().rect().contains(settings.style_list.visualItemRect(settings.style_list.item(i))))
-            if not settings.style_next.isEnabled():break
-            settings.style_next.click();settle()
+        self.assertGreater(settings.style_list.verticalScrollBar().maximum(),0)
+        self.assertEqual(settings.style_list.horizontalScrollBar().maximum(),0)
+        self.assertEqual(settings.content_scroll.verticalScrollBar().maximum(),0)
+        for i in range(settings.style_list.count()):
+            item=settings.style_list.item(i)
+            settings.style_list.scrollToItem(item);settle()
+            reached.add(item.data(QtCore.Qt.ItemDataRole.UserRole))
+            self.assertTrue(settings.style_list.viewport().rect().contains(settings.style_list.visualItemRect(item)))
+            self.assert_contained(settings.content_scroll.viewport(),settings.add_style_button)
+            self.assert_contained(settings.content_scroll.viewport(),settings.delete_style_button)
         self.assertEqual(reached,{v['id'] for v in styles}|{'none'})
         settings.reject();settle()
         dialog=self.image_dialog();settle()
@@ -124,7 +126,8 @@ class CompactLayout(unittest.TestCase):
             for control in [dialog.generate_button,dialog.prompt,dialog.model,dialog.ratio,dialog.manage_styles_button,dialog.choose_references_button]:
                 self.assert_contained(dialog.tools,control)
             self.assertFalse(dialog.tools.findChildren(QtWidgets.QScrollArea))
-            self.assertLess(abs(dialog.model.width()/dialog.ratio.width()-65/35),.15)
+            self.assertEqual(dialog.model.mapTo(dialog.tools,QtCore.QPoint()).y(),dialog.provider_selector.mapTo(dialog.tools,QtCore.QPoint()).y())
+            self.assertGreater(dialog.ratio.mapTo(dialog.tools,QtCore.QPoint()).y(),dialog.model.mapTo(dialog.tools,QtCore.QPoint()).y())
             dialog.grab().save(str(EVIDENCE/f'compact-ai-busy-{width}.png'))
             dialog._set_busy(False);settle()
         dialog._page_references(-1);settle()
@@ -155,23 +158,28 @@ class CompactLayout(unittest.TestCase):
         dialog.ratio.view().window().grab().save(str(EVIDENCE/'compact-combo-popup.png'))
         dialog.ratio.hidePopup()
 
-    def test_open_dialogs_follow_owner_resize_and_styles_repage(self):
+    def test_open_dialogs_follow_owner_resize_and_style_list_stays_scrollable(self):
         styles=[{'id':f'resize{i}','name':f'风格 {i}','prompt':str(i)} for i in range(30)]
         self.window.settings_store.update({'styles':styles})
         dialog=self.window.show_settings('styles');settle()
         for width,height in [(540,460),(1920,1080),(700,540),(1280,704)]:
             self.window.resize(width,height);settle()
-            self.assertEqual(dialog.size(),self.window.size())
+            self.assertEqual(dialog.size(),self.window.page_stack.size())
             self.assert_contained(dialog,dialog.panel)
             self.assert_contained(dialog,dialog.save_button)
-            self.assertEqual(dialog.style_list.verticalScrollBar().maximum(),0)
-            for i in range(dialog.style_list.count()):
-                self.assertTrue(dialog.style_list.viewport().rect().contains(dialog.style_list.visualItemRect(dialog.style_list.item(i))))
+            self.assertEqual(dialog.style_list.count(),31)
+            self.assertGreater(dialog.style_list.verticalScrollBar().maximum(),0)
+            self.assertEqual(dialog.content_scroll.verticalScrollBar().maximum(),0)
+            last=dialog.style_list.item(dialog.style_list.count()-1)
+            dialog.style_list.scrollToItem(last);settle()
+            self.assertTrue(dialog.style_list.viewport().rect().contains(dialog.style_list.visualItemRect(last)))
+            self.assert_contained(dialog.content_scroll.viewport(),dialog.add_style_button)
+            self.assert_contained(dialog.content_scroll.viewport(),dialog.delete_style_button)
         dialog.reject();settle()
         preview=self.image_dialog();settle()
         for width,height in [(540,460),(1280,752),(1920,1080)]:
             self.window.resize(width,height);settle()
-            self.assertEqual(preview.size(),self.window.size())
+            self.assertEqual(preview.size(),self.window.page_stack.size())
             self.assert_contained(preview,preview.panel)
             self.assert_contained(preview.tools,preview.generate_button)
 

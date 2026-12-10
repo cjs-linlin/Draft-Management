@@ -1,0 +1,48 @@
+{
+  "source": "ui-design/03-设计母版",
+  "adoption": "existing-approved-design",
+  "theme": "S1",
+  "design": "design/界面优化-浅色浮岛.md",
+  "nativeAdapter": "ui_baseline.py + theme.py + ui_controls.py",
+  "cssOrder": [
+    "ui-kit/tokens.css",
+    "ui-kit/components.css",
+    "ui-kit/loaders.css",
+    "theme-override.css"
+  ],
+  "entry": "ui-kit.css",
+  "files": [
+    {
+      "path": "ui-kit/tokens.css",
+      "sha256": "654eed38a707ba9739560da08ecbb022980150f600d1d0e0ab2b7f0a881649d5"
+    },
+    {
+      "path": "ui-kit/components.css",
+      "sha256": "1360378298efe2fcb6629886523edc41708e660f3542f1e2500cd3e8f5763e98"
+    },
+    {
+      "path": "ui-kit/loaders.css",
+      "sha256": "b47cf7ffead5c1027f3db870d5f896995823e7aa7b6a3ac654599bd7f48d1bf2"
+    },
+    {
+      "path": "ui-kit/assets/fonts/OFL.txt",
+      "sha256": "5b9321a4298cfeb6b34354164a1c3afc3db114569984c502b9b35d988fd58c57"
+    },
+    {
+      "path": "ui-kit/assets/fonts/Inter-latin-1.woff2",
+      "sha256": "7607354f1c7c3affaa83d5efbc70b35528d5f4a9d2976f5537c21a5ffc9caa90"
+    },
+    {
+      "path": "ui-kit.css",
+      "sha256": "40709da1008cb32f7ccd1382ae1c3e4cdcf267a1c5e8ee964671a2617c8a3a98"
+    },
+    {
+      "path": "ui-kit/README.md",
+      "sha256": "f9b5be86c099cef2b4e035cbb8aa19583c7b8c5f66fd62b8b50f65dc721d9c23"
+    },
+    {
+      "path": "theme-override.css",
+      "sha256": "39051e20a2d62c2ccfd650a015d4a3913f5f4958df1fd92311950f6217a743b7"
+    }
+  ]
+}

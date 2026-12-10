@@ -1,0 +1,74 @@
+/* 6 CSS Loaders */
+    @keyframes spin { to { transform:rotate(360deg); } }
+    @keyframes pulseDot { 0%, 80%, 100% { opacity:0.25; transform:scale(0.85); } 40% { opacity:1; transform:scale(1); } }
+    @keyframes slideBar { 0% { transform:translateX(-100%); } 100% { transform:translateX(300%); } }
+    @keyframes shimmer { 0% { background-position:-200% 0; } 100% { background-position:200% 0; } }
+    @keyframes starGlow { 0%, 100% { opacity:0.45; transform:scale(0.92); } 50% { opacity:1; transform:scale(1.06); } }
+
+    .spinner {
+      border-radius:var(--radius-pill);
+      border:1.75px solid var(--border-input);
+      border-top-color:var(--accent);
+      animation:spin calc(var(--dur-fast) * 5) linear infinite;
+      display:inline-block;
+    }
+    .spinner-14 { width:14px; height:14px; }
+    .spinner-24 { width:24px; height:24px; }
+
+    .dot-pulse { display:inline-flex; gap:calc(var(--gap-inline) * 0.625); align-items:center; }
+    .dot-pulse span {
+      width:6px;
+      height:6px;
+      border-radius:var(--radius-pill);
+      background:var(--accent);
+      animation:pulseDot calc(var(--dur-base) * 6) var(--ease-out) infinite;
+    }
+    .dot-pulse span:nth-child(2) { animation-delay:var(--dur-fast); }
+    .dot-pulse span:nth-child(3) { animation-delay:calc(var(--dur-fast) * 2); }
+
+    .progress-track {
+      width:100%;
+      height:2px;
+      background:var(--bg-subtle);
+      border-radius:var(--radius-pill);
+      overflow:hidden;
+    }
+    .progress-bar {
+      width:35%;
+      height:100%;
+      background:var(--accent);
+      animation:slideBar calc(var(--dur-base) * 7) var(--ease-out) infinite;
+    }
+
+    .skeleton-line {
+      border-radius:var(--radius-control);
+      background:linear-gradient(90deg, var(--bg-subtle) 25%, var(--bg-hover) 50%, var(--bg-subtle) 75%);
+      background-size:200% 100%;
+      animation:shimmer calc(var(--dur-fast) * 10) linear infinite;
+    }
+
+    .ai-thinking {
+      display:inline-flex;
+      align-items:center;
+      gap:calc(var(--gap-inline) * 0.75);
+      font-size:var(--font-size-13);
+      color:var(--text-secondary);
+    }
+    .ai-thinking svg {
+      color:var(--accent);
+      animation:starGlow calc(var(--dur-fast) * 10) var(--ease-out) infinite;
+    }
+
+    .sync-pill {
+      height:34px;
+      padding:0 calc(var(--gap-inline) * 1.75);
+      border-radius:var(--radius-pill);
+      background:var(--bg-island);
+      border:1px solid var(--border-hairline);
+      box-shadow:var(--shadow-island);
+      display:inline-flex;
+      align-items:center;
+      gap:var(--gap-inline);
+      font-size:var(--font-size-12);
+      font-weight:var(--font-weight-medium);
+    }

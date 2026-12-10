@@ -7,19 +7,25 @@ from pathlib import Path
 import threading
 
 from PySide6 import QtCore, QtGui, QtWidgets
+try:
+    from .theme import AI_STYLE
+except ImportError:
+    from theme import AI_STYLE
 
 try:
-    from .ui import Modal, button, STYLE
+    from .ui import Modal, button, icon_button, STYLE
     from .app_settings import RATIO_CHOICES
     from .ai_config import style_entries, style_prompt
     from .ui_controls import ComboBox
+    from .interaction_feedback import TruncatedTooltip, FeedbackMenu
     from .image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
     from .volcengine_images import build_prompt
 except ImportError:
-    from ui import Modal, button, STYLE
+    from ui import Modal, button, icon_button, STYLE
     from app_settings import RATIO_CHOICES
     from ai_config import style_entries, style_prompt
     from ui_controls import ComboBox
+    from interaction_feedback import TruncatedTooltip, FeedbackMenu
     from image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
     from volcengine_images import build_prompt
 
@@ -31,24 +37,6 @@ MAX_PIXELS = 64_000_000
 HIDDEN_BAR = QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff
 IMAGE_SUFFIXES = {'.' + bytes(value).decode('ascii').lower()
                   for value in QtGui.QImageReader.supportedImageFormats()}
-
-AI_STYLE = '''
-QFrame#aiStage {background:#edf1f7;border:1px solid #dce3ed;border-radius:11px;}
-QWidget#aiTools {background:#f6f8fc;border-radius:11px;}
-QWidget#aiReferences {background:transparent;}
-QTextEdit#aiPrompt {background:white;border:1px solid #d8e0eb;border-radius:8px;padding:7px;}
-QTextEdit#aiPrompt:focus {border-color:#8da9cd;}
-QPushButton#aiChoice {padding:3px 4px;min-height:18px;border-radius:7px;}
-QPushButton#aiChoice:checked {background:#e6eefc;color:#28588d;border-color:#81a7d9;}
-QLabel#aiStatus {color:#61748e;}
-QLabel#aiError {color:#a13e46;}
-QLabel#aiLabel {font-weight:600;color:#465b76;}
-QPushButton#aiRemove {padding:0;min-height:0;border-radius:8px;background:white;}
-QPushButton#referencePicker {padding:2px;min-height:0;background:#edf2fb;border:1px dashed #b7c6de;border-radius:7px;color:#607b9e;}
-QWidget#aiTools QPushButton#primary {padding:4px 8px;min-height:18px;}
-QWidget#aiTools QPushButton#minor {padding:1px 3px;min-height:16px;}
-'''
-
 
 def _decode(data: bytes, size: QtCore.QSize) -> QtGui.QImage:
     buffer = QtCore.QBuffer()
@@ -87,7 +75,7 @@ class _ReferenceCell(QtWidgets.QWidget):
         self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
         if reference is None:
             self.badge=QtWidgets.QLabel('主',self,objectName='mainReferenceBadge')
-            self.badge.setStyleSheet('background:#e6eefc;color:#28588d;border-radius:4px;font-size:10px;')
+            self.badge.setStyleSheet('background:#30343b;color:#fff;border-radius:4px;font-size:10px;')
             self.badge.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
             self.badge.setGeometry(4,4,20,18)
             self.setAccessibleName('主参考图')
@@ -107,7 +95,7 @@ class _ReferenceCell(QtWidgets.QWidget):
         rect=QtCore.QRectF(self.rect()).adjusted(.5,.5,-.5,-.5)
         clip=QtGui.QPainterPath()
         clip.addRoundedRect(rect,8,8)
-        painter.fillPath(clip,QtGui.QColor('#edf2f8'))
+        painter.fillPath(clip,QtGui.QColor('#f2f3f5'))
         painter.save()
         painter.setClipPath(clip)
         size=self.pixmap.size().scaled(self.size(),QtCore.Qt.AspectRatioMode.KeepAspectRatio)
@@ -115,7 +103,7 @@ class _ReferenceCell(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
         painter.drawPixmap(target,self.pixmap)
         painter.restore()
-        painter.setPen(QtGui.QColor('#d8e0eb'))
+        painter.setPen(QtGui.QColor('#e0e3e7'))
         painter.drawPath(clip)
 
     def resizeEvent(self,event):
@@ -217,6 +205,11 @@ class _ImageStage(QtWidgets.QWidget):
 
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setPen(QtCore.Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor('#f5f6f8'))
+        painter.drawRoundedRect(self.rect(), 12, 12)
+        painter.setPen(QtGui.QColor('#606979'))
         if self.image.isNull():
             painter.drawText(self.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, '无法预览图片')
             return
@@ -290,7 +283,7 @@ class AIImageDialog(Modal):
     settings_requested = QtCore.Signal(str)
 
     def __init__(self, owner, target: dict, original_bytes: bytes, settings_store, client):
-        super().__init__(owner, '图片预览', 1180)
+        super().__init__(owner, '图片处理', full_page=True)
         self.setStyleSheet(STYLE + AI_STYLE)
         self.target = deepcopy(target)
         self.original_bytes = bytes(original_bytes)
@@ -316,6 +309,7 @@ class AIImageDialog(Modal):
         self._compare_before_press = False
         self._compare_time = QtCore.QElapsedTimer()
         self._narrow = False
+        self._active_tools = True
         self._filter_installed = False
         self._original_pixmap = QtGui.QPixmap()
         self._result_pixmap = QtGui.QPixmap()
@@ -324,18 +318,23 @@ class AIImageDialog(Modal):
         except ValueError:
             pass
         self.setAcceptDrops(True)
-        self.panel.setMinimumWidth(0)
-        self.panel_layout.setContentsMargins(18, 16, 18, 16)
+        # Image actions live in the stage/tools islands; the empty Modal footer
+        # must not reserve another inter-row gap in a short native window.
+        self.panel_layout.removeItem(self.footer)
+        self.layout().setContentsMargins(0, 0, 0, 0)
+        self.panel_layout.setContentsMargins(16, 16, 16, 16)
         self.panel_layout.setSpacing(12)
-        self.layout().setContentsMargins(16, 16, 16, 16)
-        # Modal's fixed content width must not become the overlay's minimum size.
-        self.layout().setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
+        self.image_name = QtWidgets.QLabel(objectName='aiImageName')
+        self.image_name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self.set_image_name(target.get('name', ''))
+        self.heading.setStretchFactor(self.title, 0)
+        self.heading.addWidget(self.image_name, 1)
         self.ai_toggle = button('收起AI')
         self.ai_toggle.setCheckable(True)
         self.ai_toggle.setChecked(True)
-        self.ai_toggle.setAccessibleName('显示或收起AI面板')
+        self.ai_toggle.setAccessibleName('切换图片和AI工具')
         self.ai_toggle.toggled.connect(self._apply_layout)
-        self.panel_layout.itemAt(0).layout().insertWidget(1, self.ai_toggle)
+        self.heading.addWidget(self.ai_toggle)
         self.body = QtWidgets.QHBoxLayout()
         self.body.setSpacing(12)
         self.content.addLayout(self.body, 1)
@@ -349,51 +348,56 @@ class AIImageDialog(Modal):
         self._filter_installed = True
         self.finished.connect(self._end_session)
 
+    def set_image_name(self, name):
+        self.image_name._title_tooltip=TruncatedTooltip(self.image_name,name,0)
+        self.image_name.setAccessibleName(name)
+        self.image_name.setText(name)
+
     def _build_stage(self):
         self.stage_panel = QtWidgets.QFrame(objectName='aiStage')
         self.stage_panel.setMinimumWidth(0)
-        layout = QtWidgets.QVBoxLayout(self.stage_panel)
-        layout.setContentsMargins(12, 10, 12, 12)
-        row = QtWidgets.QHBoxLayout()
+        self.stage_layout = QtWidgets.QVBoxLayout(self.stage_panel)
+        self.stage_layout.setContentsMargins(24, 24, 24, 20)
+        self.stage_layout.setSpacing(12)
         self.preview_label = QtWidgets.QLabel('原图', objectName='aiLabel')
-        row.addWidget(self.preview_label, 1)
-        self.compare_button = button('对比原图')
+        self.preview_label.hide()
+        self.compare_button = button('原图', 'aiChoice')
         self.compare_button.setCheckable(True)
         self.compare_button.pressed.connect(self._compare_start)
         self.compare_button.released.connect(self._compare_end)
         self.compare_button.toggled.connect(self._refresh_preview)
         self.compare_button.clicked.connect(self._compare_clicked)
-        row.addWidget(self.compare_button)
-        layout.addLayout(row)
+        self.heading.addWidget(self.compare_button)
+        self.result_button = button('生成结果', 'aiChoice', self._show_result)
+        self.result_button.setCheckable(True)
+        self.heading.addWidget(self.result_button)
         self.preview = _ImageStage()
-        layout.addWidget(self.preview, 1)
+        self.stage_layout.addWidget(self.preview, 1)
         self.stage_status = QtWidgets.QLabel('', objectName='aiStatus')
         self.stage_status.setWordWrap(True)
         self.stage_status.hide()
-        layout.addWidget(self.stage_status)
-        self.save_row = QtWidgets.QHBoxLayout()
-        self.save_row.addStretch()
-        self.overwrite_button = button('覆盖原图', callback=lambda: self._request_save('overwrite'))
-        self.add_button = button('添加到画板', 'primary', lambda: self._request_save('new'))
-        self.new_button = self.add_button  # Existing owner/test handle for the same new-image action.
-        for control in (self.overwrite_button, self.add_button):
-            self.save_row.addWidget(control)
-        layout.addLayout(self.save_row)
+        self.stage_layout.addWidget(self.stage_status)
+        self.stage_actions = QtWidgets.QWidget()
+        self.stage_layout.addWidget(self.stage_actions)
+        self.stage_save_row = QtWidgets.QHBoxLayout(self.stage_actions)
+        self.stage_save_row.setContentsMargins(0, 0, 0, 0)
+        self.stage_save_row.addStretch()
         self.body.addWidget(self.stage_panel, 1)
 
     def _build_tools(self):
         self.tools = QtWidgets.QWidget(objectName='aiTools')
         self.tools.setMinimumSize(0,0)
         self.tools.setAcceptDrops(True)
-        self.tools_scroll = self.tools  # Kept as the panel handle; no scrolling container.
+        self.tools_scroll = self.tools
+        self._tools_max_width = self.tools.maximumWidth()
         self.tools_layout = layout = QtWidgets.QVBoxLayout(self.tools)
-        layout.setContentsMargins(8,8,8,8)
-        layout.setSpacing(5)
+        layout.setContentsMargins(20,20,20,20)
+        layout.setSpacing(10)
         modes = QtWidgets.QHBoxLayout()
         modes.setSpacing(5)
         self.mode_group = QtWidgets.QButtonGroup(self)
         self.mode_buttons = {}
-        for mode, text in [('beautify', '美化原图'), ('reference', '参考生新图')]:
+        for mode, text in [('beautify', '美化'), ('reference', '参考生图')]:
             control = button(text, 'aiChoice')
             control.setCheckable(True)
             control.setChecked(mode == self.mode)
@@ -407,7 +411,9 @@ class AIImageDialog(Modal):
         styles_heading.addWidget(QtWidgets.QLabel('风格',objectName='aiLabel'),1)
         self.style_previous=button('‹','minor',lambda:self._page_styles(-1))
         self.style_next=button('›','minor',lambda:self._page_styles(1))
-        self.manage_styles_button=button('管理','minor',lambda:self.settings_requested.emit('styles'))
+        self.style_previous.setAccessibleName('上一页风格')
+        self.style_next.setAccessibleName('下一页风格')
+        self.manage_styles_button=button('管理风格','minor',lambda:self.settings_requested.emit('styles'))
         for control in (self.style_previous,self.style_next,self.manage_styles_button):
             styles_heading.addWidget(control)
         layout.addLayout(styles_heading)
@@ -427,41 +433,51 @@ class AIImageDialog(Modal):
         self.refs_layout.setSpacing(5)
         self._reference_page=0
         layout.addWidget(self.refs_canvas)
-        self.prompt = _PromptEdit(self)
-        self.prompt.setPlaceholderText('提示词：描述画面或希望的调整…')
-        self.prompt.setAccessibleName('AI图片提示词')
-        self.prompt.setMinimumSize(0,30)
-        self.prompt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,QtWidgets.QSizePolicy.Policy.Expanding)
-        layout.addWidget(self.prompt,1)
-        parameters=QtWidgets.QHBoxLayout()
-        parameters.setSpacing(8)
+        parameters = QtWidgets.QHBoxLayout()
+        parameters.setSpacing(6)
         self.model = ComboBox()
         self.model.setEditable(True)
         self.model.setLineEdit(_ModelEdit(self))
         self.model.setAccessibleName('生成模型')
+        self.provider_selector = ComboBox()
+        for key, label in PROVIDER_CHOICES:
+            self.provider_selector.addItem(label, key)
+        self.provider_selector.setAccessibleName('出图平台')
+        self.provider_selector.setFixedWidth(126)
+        self.settings_button = icon_button('settings', 'AI 接口设置', lambda: self.settings_requested.emit('ai'))
+        parameters.addWidget(self.provider_selector)
+        parameters.addWidget(self.model, 1)
+        parameters.addWidget(self.settings_button)
+        self.parameters_label = QtWidgets.QLabel('平台 / 模型', objectName='aiLabel')
+        layout.addWidget(self.parameters_label)
+        layout.addLayout(parameters)
+        ratio_row = QtWidgets.QHBoxLayout()
         self.ratio = ComboBox()
         for value, label in RATIO_CHOICES:
             self.ratio.addItem(label, value)
         self.ratio.setAccessibleName('生成比例')
-        for label,control,stretch in [('模型',self.model,65),('比例',self.ratio,35)]:
-            box=QtWidgets.QVBoxLayout()
-            box.setSpacing(2)
-            box.addWidget(QtWidgets.QLabel(label,objectName='aiLabel'))
-            box.addWidget(control)
-            parameters.addLayout(box,stretch)
-        layout.addLayout(parameters)
-        bottom=QtWidgets.QHBoxLayout()
-        bottom.setSpacing(5)
-        self.provider_selector=ComboBox()
-        for key,label in PROVIDER_CHOICES:self.provider_selector.addItem(label,key)
-        self.provider_selector.setAccessibleName('出图平台')
-        self.provider_selector.setFixedWidth(130)
-        bottom.addWidget(self.provider_selector)
-        self.settings_button = button('设置','minor',lambda:self.settings_requested.emit('ai'))
-        bottom.addWidget(self.settings_button)
+        self.ratio.setMinimumWidth(124)
+        ratio_row.addWidget(QtWidgets.QLabel('比例', objectName='aiLabel'))
+        ratio_row.addWidget(self.ratio)
+        ratio_row.addStretch()
+        layout.addLayout(ratio_row)
+        self.prompt_label = QtWidgets.QLabel('提示词', objectName='aiLabel')
+        layout.addWidget(self.prompt_label)
+        self.prompt = _PromptEdit(self)
+        self.prompt.setPlaceholderText('描述画面或希望的调整…')
+        self.prompt.setAccessibleName('AI图片提示词')
+        self.prompt.setMinimumSize(0, 30)
+        self.prompt.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
+        layout.addWidget(self.prompt, 1)
         self.generate_button = button('生成', 'primary', self.generate)
-        bottom.addWidget(self.generate_button,1)
-        layout.addLayout(bottom)
+        layout.addWidget(self.generate_button)
+        self.tool_actions = QtWidgets.QWidget()
+        self.tool_save_row = QtWidgets.QHBoxLayout(self.tool_actions)
+        self.tool_save_row.setContentsMargins(0, 0, 0, 0)
+        self.overwrite_button = button('覆盖原图', callback=lambda: self._request_save('overwrite'))
+        self.add_button = button('添加到画板', 'primary', lambda: self._request_save('new'))
+        self.new_button = self.add_button
+        layout.addWidget(self.tool_actions)
         self.progress = QtWidgets.QProgressBar()
         self.progress.setRange(0, 0)
         self.progress.setFixedHeight(3)
@@ -493,7 +509,8 @@ class AIImageDialog(Modal):
             key=entry['id']
             control=button(entry['name'],'aiChoice')
             control.setMinimumWidth(0)
-            control.setToolTip(entry['name'])
+            control._title_tooltip=TruncatedTooltip(control,entry['name'],16)
+            control.setEnabled(not self.busy)
             control.setCheckable(True)
             control.setChecked(key==self.style_id)
             control.clicked.connect(lambda checked=False,value=key:setattr(self,'style_id',value))
@@ -526,7 +543,7 @@ class AIImageDialog(Modal):
         self._style_page+=delta
         self._layout_styles()
 
-    def reload_settings(self):
+    def reload_settings(self, preserve_session=False):
         if not self.session_active:
             return
         try:
@@ -534,28 +551,33 @@ class AIImageDialog(Modal):
         except Exception:
             self._set_status('无法读取AI设置', True)
             return
+        if preserve_session:
+            profile = self._settings.get('profiles', {}).get(self._provider_id, {})
+            self._settings.update(profile)
+            model, ratio = self.model.currentText(), self.ratio.currentData()
+        else:
+            self._provider_id = self._settings.get('selected_provider', 'volcengine')
+            model = ratio = None
         self._reload_styles()
-        self._provider_id=self._settings.get('selected_provider','volcengine')
-        blocker=QtCore.QSignalBlocker(self.provider_selector)
+        blocker = QtCore.QSignalBlocker(self.provider_selector)
         self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
         del blocker
-        self._load_models()
+        self._load_models(model, ratio)
 
-    def _load_models(self):
-        self._loading_models=True
-        current = self._default_model()
+    def _load_models(self, model=None, ratio=None):
+        self._loading_models = True
         self.model.clear()
-        choices=[self._settings.get('generation_model', ''),self._settings.get('refinement_model', '')]
-        if self._provider_id!='volcengine':choices+=PROVIDER_MODELS[self._provider_id]
+        choices = [self._settings.get('generation_model', ''), self._settings.get('refinement_model', '')]
+        if self._provider_id != 'volcengine':
+            choices += PROVIDER_MODELS[self._provider_id]
         for value in dict.fromkeys(choices):
             if value:
                 self.model.addItem(value)
-        self.model.setCurrentText(current)
-        index = self.ratio.findData(self._settings.get('default_ratio', 'original'))
+        self.model.setCurrentText(self._default_model() if model is None else model)
+        index = self.ratio.findData(ratio if ratio is not None else self._settings.get('default_ratio', 'original'))
         self.ratio.setCurrentIndex(max(0, index))
-        self._loading_models=False
+        self._loading_models = False
         self._apply_model_limits()
-        self._refresh_actions()
 
     def _change_provider(self,*_):
         provider=self.provider_selector.currentData()
@@ -613,7 +635,7 @@ class AIImageDialog(Modal):
         self._status_text=str(text)[:300]
         self.status.setToolTip(self._status_text)
         self.status.setText(self.status.fontMetrics().elidedText(self._status_text,QtCore.Qt.TextElideMode.ElideRight,max(100,self.tools.width()-20)))
-        self.status.setVisible(bool(text))
+        self.status.setVisible(bool(text) and (error or self._narrow))
         self.status.setObjectName('aiError' if error else 'aiStatus')
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
@@ -624,7 +646,7 @@ class AIImageDialog(Modal):
         self.stage_status.setObjectName(self.status.objectName())
         self.stage_status.style().unpolish(self.stage_status)
         self.stage_status.style().polish(self.stage_status)
-        self.stage_status.setVisible(bool(self.status.text()) and self._narrow and not self.ai_toggle.isChecked())
+        self.stage_status.setVisible(bool(self.status.text()))
 
     def _set_busy(self, busy):
         self.busy = busy
@@ -746,8 +768,22 @@ class AIImageDialog(Modal):
         for control in (self.overwrite_button,self.add_button):
             control.setVisible(has_result)
             control.setEnabled(enabled)
-        self.compare_button.setVisible(has_result)
+        self.compare_button.setEnabled(has_result)
+        self.result_button.setVisible(has_result)
+        self.stage_actions.setVisible(has_result and not self._active_tools)
+        self.tool_actions.setVisible(has_result and self._active_tools)
+        self.generate_button.setObjectName('' if has_result else 'primary')
+        self.generate_button.style().unpolish(self.generate_button)
+        self.generate_button.style().polish(self.generate_button)
+        if not self.busy:
+            self.generate_button.setText('重新生成' if has_result else '生成')
         self.generate_button.setEnabled(not (self.busy or self._commit_pending or self._capability_error))
+
+    def _show_result(self):
+        if self._narrow:
+            self.ai_toggle.setChecked(False)
+        self.compare_button.setChecked(False)
+        self._refresh_preview()
 
     def _compare_start(self):
         self._compare_time.start()
@@ -760,6 +796,8 @@ class AIImageDialog(Modal):
         self._refresh_preview()
 
     def _compare_clicked(self):
+        if self._narrow:
+            self.ai_toggle.setChecked(False)
         if self._compare_time.isValid() and self._compare_time.elapsed() >= 250:
             self.compare_button.setChecked(self._compare_before_press)
 
@@ -767,11 +805,12 @@ class AIImageDialog(Modal):
         original = self._candidate is None or self._compare_pressed or self.compare_button.isChecked()
         self.preview.image = self._original_pixmap if original else self._result_pixmap
         self.preview_label.setText('原图' if original else '生成结果')
+        self.result_button.setChecked(not original)
         self.preview.update()
 
     def _resize_references(self):
         side=max(30,(self.refs_canvas.width()-3*self.refs_layout.spacing())//4)
-        height=min(side,78+max(0,self.height()-460)//2)
+        height=min(side, 52 if self._compact else 78)
         if self.refs_canvas.height()!=height:self.refs_canvas.setFixedHeight(height)
 
     def _render_references(self):
@@ -952,7 +991,7 @@ class AIImageDialog(Modal):
         return None
 
     def _paste_menu(self, editor, position):
-        menu = QtWidgets.QMenu(self)
+        menu = FeedbackMenu(self)
         if isinstance(editor, (QtWidgets.QTextEdit, QtWidgets.QLineEdit)):
             menu.addAction('剪切', editor.cut)
             menu.addAction('复制', editor.copy)
@@ -966,11 +1005,7 @@ class AIImageDialog(Modal):
         return menu
 
     def eventFilter(self, watched, event):
-        if (self.session_active and watched is self.parentWidget()
-                and event.type() in (QtCore.QEvent.Type.Resize,QtCore.QEvent.Type.Move)):
-            owner=self.parentWidget()
-            self.setGeometry(QtCore.QRect(owner.mapToGlobal(QtCore.QPoint()),owner.size()))
-        if not self.session_active or not isinstance(watched, QtWidgets.QWidget) or not (watched is self or self.isAncestorOf(watched)):
+        if not self.session_active or not self.isVisible() or not isinstance(watched, QtWidgets.QWidget) or not (watched is self or self.isAncestorOf(watched)):
             return super().eventFilter(watched, event)
         kind = event.type()
         if kind==QtCore.QEvent.Type.Resize and watched is self.refs_canvas:
@@ -1001,28 +1036,42 @@ class AIImageDialog(Modal):
     def _apply_layout(self, *_):
         expanded = self.ai_toggle.isChecked()
         self._narrow = self.width() < 820
-        self.tools_scroll.setVisible(expanded)
-        self.tools_scroll.setFixedWidth(max(0, self.panel.width() - 36) if self._narrow else 340)
+        self._active_tools = expanded
+        self.tools.setVisible(expanded)
+        if self._narrow:
+            self.tools.setMinimumWidth(0)
+            self.tools.setMaximumWidth(self._tools_max_width)
+        else:
+            self.tools.setFixedWidth(340)
         self.stage_panel.setVisible(not self._narrow or not expanded)
         self.ai_toggle.setText(('查看图片' if expanded else 'AI工具') if self._narrow else ('收起AI' if expanded else 'AI工具'))
-        compact=self.height()<600
-        changed=compact!=self._compact
-        self._compact=compact
-        self.panel_layout.setContentsMargins(18,12 if compact else 16,18,12 if compact else 16)
+        compact = self.height() < 600
+        changed = compact != self._compact
+        self._compact = compact
+        margin = 10 if compact else 16
+        self.panel_layout.setContentsMargins(margin, margin, margin, margin)
         self.panel_layout.setSpacing(8 if compact else 12)
-        self.tools_layout.setSpacing(3 if compact else 5)
-        self.tools_layout.setContentsMargins(6,4,6,4) if compact else self.tools_layout.setContentsMargins(8,8,8,8)
-        self.reference_label.setVisible(not compact)
+        self.tools_layout.setSpacing(3 if compact else 10)
+        margin = 8 if compact else 16
+        self.tools_layout.setContentsMargins(margin, margin, margin, margin)
+        preview_margins = (12, 12, 12, 12) if compact else (24, 24, 24, 20)
+        self.stage_layout.setContentsMargins(*preview_margins)
+        for label in (self.reference_label, self.parameters_label, self.prompt_label):
+            label.setVisible(not compact)
+        actions = self.tool_save_row if expanded else self.stage_save_row
+        for control in (self.overwrite_button, self.add_button):
+            if actions.indexOf(control) < 0:
+                actions.addWidget(control, 1 if expanded else 0)
         if changed:
             self._layout_styles()
             self._render_references()
         self._resize_references()
+        self._refresh_actions()
         self._update_stage_status()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.panel.setFixedSize(min(1180, max(240, self.width() - 32)), max(260, min(780, self.height() - 32)))
-        if hasattr(self, 'tools_scroll'):
+        if hasattr(self, 'tools'):
             self._apply_layout()
 
     def showEvent(self, event):

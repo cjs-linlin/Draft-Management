@@ -1,5 +1,11 @@
 # 草稿箱
 
+## 新版 UI 预览
+
+新版四列文字／五列素材、收起展开、全文编辑及图片／设置全页已完成开发。2026-12-10用户已授权本轮源码同步、合入main及GitHub上传，交付状态见[发布记录](docs/task.md#ui-source-release同步合并与github上传2026-12-10)。本机预览使用`output/ui-iteration-preview/草稿箱-新版预览.lnk`，独立数据保留；output不随Git上传。实施和测试见[新版UI记录](docs/ui-implementation.md)，正式安装仍为下述既有版本。
+
+风格预设已改为一屏弹性布局：列表内部滚动，新增/危险删除固定等宽，提示词填满余高，540×460也可直接操作。全工具已统一悬停/按下/禁用反馈及150ms颜色过渡，短标题仅截断才提示全文。ego-browser经真实离屏Qt镜像验证悬停及桌面/短窗新增删除，独立复审通过；[查看仓库截图](design/ui-validation/README.md)与[实施验证记录](docs/interaction-feedback.md)。设置其余Tab沿用[L5骨架](docs/l5-remediation.md)。
+
 ## 统一设置与多平台参考生图
 
 当前 `main` 已包含统一设置、火山方舟、MiniMax H3及硅基流动参考图功能，按用户授权完成合并与正式安装。项目仓库：[Draft-Management](https://github.com/cjs-linlin/Draft-Management)。四分区设置与紧凑AI面板的实现及验证见[迭代记录](docs/ai-layout-iteration.md)。新增多平台实现见[接入记录](docs/multi-provider-images.md)。
