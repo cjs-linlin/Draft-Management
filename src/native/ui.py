@@ -19,12 +19,16 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 try:
     from .storage import Storage
     from .app_settings import AppSettings
-    from .ui_controls import COMBO_STYLE
+    from .ui_controls import COMBO_STYLE, NavigationButton
+    from .interaction_feedback import FeedbackButton, FeedbackFrame, FeedbackMenu, FeedbackSlider, TruncatedTooltip
+    from .window_chrome import TitleBar, WindowResizeFilter
     from . import windows_integration as windows
 except ImportError:
     from storage import Storage
     from app_settings import AppSettings
-    from ui_controls import COMBO_STYLE
+    from ui_controls import COMBO_STYLE, NavigationButton
+    from interaction_feedback import FeedbackButton, FeedbackFrame, FeedbackMenu, FeedbackSlider, TruncatedTooltip
+    from window_chrome import TitleBar, WindowResizeFilter
     import windows_integration as windows
 
 
@@ -53,64 +57,36 @@ def icon(name):
     return QtGui.QIcon(str(HERE / 'icons' / (name + '.svg')))
 
 
-STYLE = '''
-QWidget {font-family:"Microsoft YaHei";font-size:13px;color:#1d2c43;}
-QMainWindow,QWidget#main {background:#eef1f6;}
-QWidget#sidebar {background:#f8f9fc;border-right:1px solid #e0e5ed;}
-QPushButton {background:white;border:1px solid #dce3ed;border-radius:9px;padding:7px 12px;min-height:20px;}
-QPushButton:hover {background:#e8eef8;border-color:#b8c8de;}
-QPushButton:disabled {color:#a5afbe;background:#edf0f5;border-color:transparent;}
-QPushButton#primary {background:#225287;color:white;border-color:#225287;}
-QPushButton#primary:hover {background:#1b4474;}
-QPushButton#danger {background:#bd4949;color:white;border-color:#bd4949;}
-QPushButton#selected {background:#e6eefc;color:#28588d;border-color:#81a7d9;}
-QPushButton#tab {color:#718198;}
-QPushButton#iconButton {background:transparent;border:0;border-radius:6px;padding:2px;min-height:0;}
-QPushButton#iconButton:hover {background:#e8edf4;}
-QFrame#categoryRow {border:0;border-radius:9px;background:transparent;}
-QFrame#categoryActive {border:0;border-radius:9px;background:#e5ecf8;}
-QPushButton#categoryName {text-align:left;background:transparent;border:0;padding:10px 8px;}
-QFrame#categoryActive QPushButton#categoryName {color:#234775;font-weight:600;border-left:3px solid #28588d;border-radius:0;}
-QPushButton#newCategory {text-align:left;background:transparent;border:0;color:#718198;}
-QFrame#workspace {background:#f7f9fc;border:1px solid #e0e5ee;border-radius:15px;}
-QScrollArea {border:0;background:transparent;}
-QWidget#canvas {background:transparent;}
-QLabel#heading {font-size:19px;font-weight:700;color:#1d2d44;}
-QPushButton#minor {border:0;background:transparent;color:#547398;padding:3px;}
-QFrame#textCard,QFrame#mediaCard {border:1px solid #d5ddea;border-radius:10px;background:white;}
-QFrame#textEmpty {border:1px dashed #b7c6de;border-radius:10px;background:#edf2fb;}
-QTextEdit#cardEditor {border:0;background:transparent;padding:0;color:#26364c;selection-background-color:#bed3f0;}
-QTextEdit#cardEditor:focus {border:0;}
-QPushButton#paste {background:#edf2fb;border:1px dashed #b7c6de;border-radius:10px;color:#607b9e;}
-QPushButton#inlinePaste {font-size:12px;padding:3px 5px;min-height:16px;border-radius:5px;color:#718198;}
-QPushButton#preview {background:#e9eef5;border:0;border-radius:9px 9px 0 0;padding:0;min-height:0;}
-QWidget#assetFooter {background:#f1f4f9;border:0;border-top:1px solid #e0e6ef;border-radius:0 0 9px 9px;}
-QLineEdit#assetName {background:transparent;border:1px solid transparent;border-radius:4px;padding:3px 2px;font-size:12px;color:#334761;}
-QLineEdit#assetName:focus {background:white;border-color:#a9bdd8;}
-QLineEdit#field {background:#f7f9fc;border:1px solid #dbe3ee;border-radius:8px;padding:9px;}
-QLineEdit#field:focus {background:white;border-color:#8da9cd;}
-QFrame#modalPanel {background:white;border:1px solid #dce3ed;border-radius:15px;}
-QLabel#modalTitle {font-size:18px;font-weight:700;}
-QLabel#format {background:rgba(53,71,99,210);color:white;border:1px solid rgba(255,255,255,110);border-radius:4px;font-size:10px;padding:3px 5px;}
-QWidget#categoriesCanvas,QWidget#tabsCanvas {background:transparent;}
-QLabel#toast {background:#354763;color:white;border-radius:9px;padding:12px 18px;}
-QLabel#errorToast {background:#9c4141;color:white;border-radius:9px;padding:12px 18px;}
-QMenu {background:white;border:1px solid #dce3ed;border-radius:8px;padding:5px;}
-QMenu::item {padding:9px 16px;border-radius:5px;}
-QMenu::item:selected {background:#e8eef8;}
-QSlider::groove:horizontal {height:4px;background:#d5deeb;border-radius:2px;}
-QSlider::handle:horizontal {width:12px;margin:-4px 0;background:#28588d;border-radius:6px;}
-'''
-STYLE += COMBO_STYLE
+try:
+    from .theme import STYLE as THEME_STYLE
+    from .ui_baseline import token
+except ImportError:
+    from theme import STYLE as THEME_STYLE
+    from ui_baseline import token
+STYLE = THEME_STYLE + COMBO_STYLE
 
 
 def button(text='', name='', callback=None, glyph=None):
-    value = QtWidgets.QPushButton(text)
+    value = NavigationButton(text) if name == 'settingsNav' else FeedbackButton(text)
+    if name=='danger' or text.startswith(('删除','清理','清除','解除')) or glyph=='trash':
+        value.setProperty('uiRole','danger')
     if name:
         value.setObjectName(name)
     if glyph:
         value.setIcon(icon(glyph))
         value.setIconSize(QtCore.QSize(18, 18))
+        if name in ('primary', 'settingsNav'):
+            source = value.icon()
+            themed = QtGui.QIcon()
+            for state, color in ((QtGui.QIcon.State.Off, token('accent-fg') if name == 'primary' else token('nav-text')),
+                                 (QtGui.QIcon.State.On, token('accent-fg') if name == 'primary' else token('nav-active-text'))):
+                pixmap = source.pixmap(18, 18)
+                painter = QtGui.QPainter(pixmap)
+                painter.setCompositionMode(QtGui.QPainter.CompositionMode.CompositionMode_SourceIn)
+                painter.fillRect(pixmap.rect(), QtGui.QColor(color))
+                painter.end()
+                themed.addPixmap(pixmap, QtGui.QIcon.Mode.Normal, state)
+            value.setIcon(themed)
     if callback:
         value.clicked.connect(callback)
     return value
@@ -125,23 +101,48 @@ def icon_button(glyph, label, callback):
     return value
 
 
+class CategoryButton(FeedbackButton):
+    def paintEvent(self, event):
+        option = QtWidgets.QStyleOptionButton()
+        self.initStyleOption(option)
+        option.text = ''
+        option.icon = QtGui.QIcon()
+        painter = QtWidgets.QStylePainter(self)
+        self.paint_button(painter,option,draw_label=False)
+        icon('folder').paint(painter, QtCore.QRect(10, (self.height()-18)//2, 18, 18),QtCore.Qt.AlignmentFlag.AlignCenter,
+                             QtGui.QIcon.Mode.Normal if self.isEnabled() else QtGui.QIcon.Mode.Disabled)
+        rect = QtCore.QRect(38, 0, max(1, self.width()-40), self.height())
+        painter.setPen(option.palette.color(QtGui.QPalette.ColorGroup.Active if self.isEnabled() else QtGui.QPalette.ColorGroup.Disabled,QtGui.QPalette.ColorRole.ButtonText))
+        painter.drawText(rect, QtCore.Qt.AlignmentFlag.AlignVCenter, self.fontMetrics().elidedText(self.text(), QtCore.Qt.TextElideMode.ElideRight, rect.width()))
+
+
 class Modal(QtWidgets.QDialog):
     """Parent-sized custom overlay; Escape and backdrop close it."""
-    def __init__(self, owner, title, width=460):
+    def __init__(self, owner, title, width=460, full_page=False):
         super().__init__(owner, QtCore.Qt.WindowType.Dialog | QtCore.Qt.WindowType.FramelessWindowHint)
-        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.full_page = full_page
+        self._embedded = False
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TranslucentBackground, not full_page)
         self.setModal(True)
-        self.setObjectName('overlay')
-        self.panel = QtWidgets.QFrame(objectName='modalPanel')
-        self.panel.setMaximumWidth(width)
-        self.panel.setMinimumWidth(min(width, max(240, owner.width() - 48)))
+        self.setObjectName('pageView' if full_page else 'overlay')
+        self.setMouseTracking(full_page)
+        self.panel = QtWidgets.QFrame(objectName='pagePanel' if full_page else 'modalPanel')
+        if not full_page:
+            self.panel.setMaximumWidth(width)
+            self.panel.setMinimumWidth(min(width, max(240, owner.width() - 48)))
         self.panel_layout = QtWidgets.QVBoxLayout(self.panel)
-        self.panel_layout.setContentsMargins(22, 19, 22, 19)
-        self.panel_layout.setSpacing(16)
+        self.panel_layout.setContentsMargins(20, 16, 20, 16)
+        self.panel_layout.setSpacing(12)
         heading = QtWidgets.QHBoxLayout()
+        self.heading = heading
+        if full_page:
+            self.back_button = icon_button('arrow-left', '返回', self.reject)
+            self.back_button.setFixedSize(36, 36)
+            heading.addWidget(self.back_button)
         self.title = QtWidgets.QLabel(title, objectName='modalTitle')
         heading.addWidget(self.title, 1)
-        heading.addWidget(icon_button('close', '关闭', self.reject))
+        if not full_page:
+            heading.addWidget(icon_button('close', '关闭', self.reject))
         self.panel_layout.addLayout(heading)
         self.content = QtWidgets.QVBoxLayout()
         self.content.setSpacing(12)
@@ -150,22 +151,28 @@ class Modal(QtWidgets.QDialog):
         self.footer.addStretch()
         self.panel_layout.addLayout(self.footer)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.addStretch()
-        layout.addWidget(self.panel, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
-        layout.addStretch()
+        layout.setContentsMargins(*( (16, 16, 16, 16) if full_page else (24, 24, 24, 24)))
+        if full_page:
+            self.content.setContentsMargins(0, 0, 0, 0)
+            self.panel_layout.setStretch(1, 1)
+            layout.addWidget(self.panel, 1)
+        else:
+            layout.addStretch()
+            layout.addWidget(self.panel, alignment=QtCore.Qt.AlignmentFlag.AlignHCenter)
+            layout.addStretch()
 
     def showEvent(self, event):
         owner = self.parentWidget()
-        self.setGeometry(QtCore.QRect(owner.mapToGlobal(QtCore.QPoint(0, 0)), owner.size()))
+        if not self._embedded:
+            self.setGeometry(QtCore.QRect(owner.mapToGlobal(QtCore.QPoint(0, 0)), owner.size()))
         super().showEvent(event)
 
     def paintEvent(self, event):
         painter = QtGui.QPainter(self)
-        painter.fillRect(self.rect(), QtGui.QColor(24, 42, 70, 102))
+        painter.fillRect(self.rect(), QtGui.QColor('#F5F6F8') if self.full_page else QtGui.QColor(17, 24, 39, 82))
 
     def mousePressEvent(self, event):
-        if not self.panel.geometry().contains(event.position().toPoint()):
+        if not self.full_page and not self.panel.geometry().contains(event.position().toPoint()):
             self.reject()
         else:
             super().mousePressEvent(event)
@@ -251,6 +258,11 @@ class CardEditor(QtWidgets.QTextEdit):
         self.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Expanding)
         self.setMinimumWidth(0)
+        self.card = None
+        font = self.font()
+        font.setPixelSize(14)
+        self.setFont(font)
+        self.document().setDocumentMargin(0)
 
     def insertFromMimeData(self, source):
         if source.hasUrls() or source.hasImage():
@@ -258,10 +270,89 @@ class CardEditor(QtWidgets.QTextEdit):
         else:
             super().insertFromMimeData(source)
 
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if self.card is not None and self.card.model is not None:
+            self.setReadOnly(True)
+            self.viewport().update()
 
-class TextCard(QtWidgets.QFrame):
+    def mouseDoubleClickEvent(self, event):
+        if self.card is not None and self.card.model is not None:
+            self.owner.preview_text(self.card.page, self.card.model)
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event):
+        if self.isReadOnly():
+            event.ignore()
+        else:
+            super().wheelEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.isReadOnly() and event.matches(QtGui.QKeySequence.StandardKey.Paste):
+            source = QtWidgets.QApplication.clipboard().mimeData()
+            editor = self.owner.text_cards[-1].editor
+            editor.setFocus()
+            editor.insertFromMimeData(source)
+            event.accept()
+        elif self.isReadOnly() and event.key() in (QtCore.Qt.Key.Key_Return, QtCore.Qt.Key.Key_Enter):
+            self.owner.preview_text(self.card.page, self.card.model)
+        else:
+            super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        if not self.isReadOnly():
+            return super().contextMenuEvent(event)
+        menu = FeedbackMenu(self)
+        menu.addAction('编辑全文', lambda: self.owner.preview_text(self.card.page, self.card.model))
+        menu.addAction('复制文字', lambda: QtWidgets.QApplication.clipboard().setText(self.toPlainText()))
+        menu.addAction('删除', lambda: self.owner.delete_text(self.card.page, self.card.model))
+        self._card_menu = menu
+        menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(event.globalPos())
+
+    def paintEvent(self, event):
+        if not self.isReadOnly():
+            return super().paintEvent(event)
+        painter = QtGui.QPainter(self.viewport())
+        painter.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
+        painter.setPen(QtGui.QColor('#111827'))
+        width = max(1, self.viewport().width())
+        paragraphs = self.toPlainText().split('\n')
+        lines = []
+        layouts = []
+        for paragraph_index, paragraph in enumerate(paragraphs):
+            layout = QtGui.QTextLayout(paragraph or ' ', self.font())
+            option = QtGui.QTextOption()
+            option.setWrapMode(QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+            layout.setTextOption(option)
+            layout.beginLayout()
+            while len(lines) < 5:
+                line = layout.createLine()
+                if not line.isValid():
+                    break
+                line.setLineWidth(width)
+                lines.append((line, paragraph, paragraph_index))
+            layout.endLayout()
+            layouts.append(layout)
+            if len(lines) >= 5:
+                break
+        for index, (line, paragraph, paragraph_index) in enumerate(lines[:4]):
+            y = index * 21
+            if index == 3 and len(lines) > 4:
+                # QTextLine positions count UTF-16 code units, including emoji pairs.
+                tail = paragraph.encode('utf-16-le')[line.textStart() * 2:].decode('utf-16-le')
+                tail += ' …' if paragraph_index < len(paragraphs) - 1 else ''
+                text = QtGui.QFontMetrics(self.font()).elidedText(tail, QtCore.Qt.TextElideMode.ElideRight, width)
+                painter.drawText(QtCore.QPointF(0, y + QtGui.QFontMetricsF(self.font()).ascent()), text)
+            else:
+                line.draw(painter, QtCore.QPointF(0, y))
+
+
+class TextCard(FeedbackFrame):
     def __init__(self, owner, page, model=None):
-        super().__init__()
+        super().__init__(owner.text_section)
         self.owner, self.page, self.model = owner, page, model
         self.setObjectName('textCard' if model else 'textEmpty')
         self.setMinimumWidth(0)
@@ -269,9 +360,13 @@ class TextCard(QtWidgets.QFrame):
         layout.setContentsMargins(10, 10, 10, 8)
         layout.setSpacing(3)
         self.editor = CardEditor(owner)
-        self.editor.setPlaceholderText('直接输入或粘贴文字…')
+        self.editor.card = self
+        self.editor.viewport().installEventFilter(self)
+        self.editor.setPlaceholderText('输入或粘贴文字…')
         self.editor.setAccessibleName('编辑文字卡片' if model else '输入新文字')
         self.editor.setPlainText(model.get('text', '') if model else '')
+        self.editor.setReadOnly(model is not None)
+        self.editor.viewport().setCursor(QtCore.Qt.CursorShape.PointingHandCursor if model is not None else QtCore.Qt.CursorShape.IBeamCursor)
         layout.addWidget(self.editor, 1)
         self.actions = QtWidgets.QHBoxLayout()
         self.actions.setContentsMargins(0, 0, 0, 0)
@@ -280,6 +375,12 @@ class TextCard(QtWidgets.QFrame):
         self.action = None
         self.update_action()
         self.editor.textChanged.connect(self.changed)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.model is not None:
+            self.owner.preview_text(self.page, self.model)
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def update_action(self):
         if self.action:
@@ -291,6 +392,7 @@ class TextCard(QtWidgets.QFrame):
             self.action = button('粘贴', 'inlinePaste', self.paste, 'paste')
             self.action.setAccessibleName('粘贴到新输入框')
         self.actions.addWidget(self.action)
+        if self.action:self.action.installEventFilter(self)
 
     def paste(self):
         text = QtWidgets.QApplication.clipboard().text()
@@ -312,23 +414,56 @@ class TextCard(QtWidgets.QFrame):
             self.editor.setAccessibleName('编辑文字卡片')
             self.update_action()
             self.owner.append_empty_text()
+            self.editor.viewport().setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         else:
             self.model['text'] = value
         self.owner.schedule_save()
 
 
-class PreviewButton(QtWidgets.QPushButton):
+class MediaAddButton(FeedbackButton):
+    def __init__(self, callback):
+        super().__init__()
+        self.setObjectName('paste')
+        self.clicked.connect(callback)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QtGui.QPainter(self)
+        if not self.isEnabled():painter.setOpacity(.45)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        icon('clipboard-paste').paint(painter, QtCore.QRect((self.width()-26)//2, self.height()//2-48, 26, 26))
+        font = self.font()
+        font.setPixelSize(14)
+        font.setWeight(QtGui.QFont.Weight.Medium)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor('#111827'))
+        painter.drawText(QtCore.QRect(4, self.height()//2-6, self.width()-8, 24), ALIGN_CENTER, '点击粘贴或拖入文件')
+        font.setPixelSize(12)
+        font.setWeight(QtGui.QFont.Weight.Normal)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor('#6B7280'))
+        painter.drawText(QtCore.QRect(4, self.height()//2+28, self.width()-8, 20), ALIGN_CENTER, '图片 / 视频 / 文档')
+
+
+class PreviewButton(FeedbackButton):
     def __init__(self, callback):
         super().__init__()
         self.setObjectName('preview')
         self.clicked.connect(callback)
         self.image = QtGui.QPixmap()
         self.kind = 'document'
+        self.extension = ''
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QtGui.QPainter(self)
+        if not self.isEnabled():painter.setOpacity(.45)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        clip = QtGui.QPainterPath()
+        clip.setFillRule(QtCore.Qt.FillRule.WindingFill)
+        clip.addRoundedRect(QtCore.QRectF(self.rect()), 11, 11)
+        clip.addRect(QtCore.QRectF(0, self.height() / 2, self.width(), self.height() / 2))
+        painter.setClipPath(clip)
         if not self.image.isNull():
             scaled = self.image.scaled(self.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation)
             painter.drawPixmap((self.width()-scaled.width())//2, (self.height()-scaled.height())//2, scaled)
@@ -339,13 +474,18 @@ class PreviewButton(QtWidgets.QPushButton):
             painter.drawRoundedRect(rect, 7, 7)
             icon('play').paint(painter, QtCore.QRect(rect.center().x()-8, rect.center().y()-8, 16, 16))
         elif self.image.isNull():
-            file_icon = self.style().standardIcon(QtWidgets.QStyle.StandardPixmap.SP_FileIcon)
-            file_icon.paint(painter, QtCore.QRect((self.width()-28)//2, (self.height()-34)//2, 28, 34))
+            icon('file-code' if self.extension in ('md', 'txt') else 'file-text').paint(painter, QtCore.QRect((self.width()-38)//2, self.height()//2-32, 38, 38))
+            font = self.font()
+            font.setPixelSize(12)
+            painter.setFont(font)
+            painter.setPen(QtGui.QColor('#6B7280'))
+            painter.drawText(QtCore.QRect(0, self.height()//2+18, self.width(), 20), ALIGN_CENTER, self.extension.upper())
+        self.feedback.paint(painter,radius=11,image=True)
 
 
-class MediaCard(QtWidgets.QFrame):
+class MediaCard(FeedbackFrame):
     def __init__(self, owner, page, model):
-        super().__init__()
+        super().__init__(owner.media_section)
         self.owner, self.page, self.model = owner, page, model
         self.setObjectName('mediaCard')
         self.setMinimumWidth(0)
@@ -353,21 +493,24 @@ class MediaCard(QtWidgets.QFrame):
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
         self.preview = PreviewButton(lambda: owner.preview_media(page, model))
+        self.preview.installEventFilter(self)
         self.preview.setAccessibleName('预览 ' + model.get('title', model.get('name', '素材')))
         self.preview.kind = model['kind']
+        self.preview.extension = model.get('ext', '')
         self.preview.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Expanding)
         layout.addWidget(self.preview, 1)
         self.badge = QtWidgets.QLabel(str(model.get('ext', '')).upper(), self.preview, objectName='format')
         self.badge.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.badge.hide()
         footer = QtWidgets.QWidget(objectName='assetFooter')
-        footer.setFixedHeight(32)
+        footer.setFixedHeight(44)
         line = QtWidgets.QHBoxLayout(footer)
         line.setContentsMargins(4, 2, 3, 2)
         line.setSpacing(0)
         self.name = QtWidgets.QLineEdit(model.get('title') or Path(model['name']).stem, objectName='assetName')
         self.name.setMinimumWidth(0)
         self.name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Fixed)
-        self.name.setToolTip('修改文件名称')
+        self._name_tooltip=TruncatedTooltip(self.name,self.name.text,12)
         self.name.setAccessibleName('修改名称 ' + self.name.text())
         self.name.editingFinished.connect(self.rename)
         line.addWidget(self.name, 1)
@@ -375,8 +518,15 @@ class MediaCard(QtWidgets.QFrame):
         self.delete = icon_button('trash', '删除素材 ' + self.name.text(), lambda: owner.delete_media(page, model))
         self.edit.setFixedSize(19, 23)
         self.delete.setFixedSize(19, 23)
-        line.addWidget(self.edit)
-        line.addWidget(self.delete)
+        self.edit.hide()
+        self.delete.hide()
+        self.more = icon_button('more', '素材更多操作', lambda: None)
+        self.more.setFixedSize(24, 24)
+        menu = FeedbackMenu(self.more)
+        menu.addAction('重命名', self.edit_name)
+        menu.addAction('删除', lambda: owner.delete_media(page, self.model))
+        self.more.setMenu(menu)
+        line.addWidget(self.more)
         layout.addWidget(footer)
         path = owner.store.asset_path(model['id'])
         if model['kind'] == 'image':
@@ -402,9 +552,6 @@ class MediaCard(QtWidgets.QFrame):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.badge.adjustSize()
-        self.badge.move(max(3, self.preview.width()-self.badge.width()-6), 6)
-        self.edit.setVisible(self.width() >= 100)
 
     def edit_name(self):
         self.name.setFocus()
@@ -451,9 +598,13 @@ class NativeWindow(QtWidgets.QMainWindow):
         self._after_sync = []
         self._dialogs = []
         self._ready_layout = False
+        self._text_expanded = {}
+        self._text_card_cache = {}
+        self._cache_epoch = self._storage_epoch
         self.text_cards = []
         self.media_cards = []
         self.setWindowTitle('草稿箱')
+        self.setWindowFlag(QtCore.Qt.WindowType.FramelessWindowHint, True)
         self.setWindowIcon(QtGui.QIcon(str(HERE / 'app.ico')))
         if self.windowIcon().isNull():
             self.setWindowIcon(QtGui.QIcon(str(HERE.parent / 'app.ico')))
@@ -475,6 +626,8 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.layout_timer.setSingleShot(True)
         self.layout_timer.timeout.connect(self.reflow)
         self._build()
+        self.work_page.setFocus()
+        self.resize_filter = WindowResizeFilter(self)
         self._ready_layout = True
         self.render()
         self.apply_settings()
@@ -483,39 +636,56 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def _build(self):
         root = QtWidgets.QWidget(objectName='main')
-        self.setCentralWidget(root)
+        root.setMouseTracking(True)
+        self.work_page = root
+        root.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.page_stack = QtWidgets.QStackedWidget()
+        self.page_stack.setMinimumSize(0, 0)
+        shell = QtWidgets.QWidget(objectName='main')
+        shell.setMouseTracking(True)
+        shell_layout = QtWidgets.QVBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        self.title_bar = TitleBar(self, icon)
+        shell_layout.addWidget(self.title_bar)
+        shell_layout.addWidget(self.page_stack, 1)
+        self.setCentralWidget(shell)
+        self.page_stack.addWidget(root)
         outer = QtWidgets.QHBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setContentsMargins(16, 16, 16, 16)
+        outer.setSpacing(12)
         self.sidebar = QtWidgets.QWidget(objectName='sidebar')
-        self.sidebar.setFixedWidth(190)
+        self.sidebar.setFixedWidth(208)
         side = QtWidgets.QVBoxLayout(self.sidebar)
-        side.setContentsMargins(14, 24, 14, 17)
-        side.setSpacing(6)
+        side.setContentsMargins(12, 12, 12, 12)
+        side.setSpacing(8)
+        category_heading = QtWidgets.QWidget()
+        category_heading.setFixedHeight(36)
+        category_heading_layout = QtWidgets.QHBoxLayout(category_heading)
+        category_heading_layout.setContentsMargins(8, 0, 8, 0)
+        category_heading_layout.addWidget(QtWidgets.QLabel('分类', objectName='muted'))
+        side.addWidget(category_heading)
         self.category_scroll = QtWidgets.QScrollArea()
         self.category_scroll.setWidgetResizable(True)
         self.category_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
         self.category_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         category_canvas = QtWidgets.QWidget(objectName='categoriesCanvas')
+        self.category_canvas = category_canvas
         self.categories_layout = QtWidgets.QVBoxLayout(category_canvas)
         self.categories_layout.setContentsMargins(0, 0, 0, 0)
-        self.categories_layout.setSpacing(5)
+        self.categories_layout.setSpacing(8)
         self.categories_layout.addStretch()
         self.category_scroll.setWidget(category_canvas)
         category_canvas.setAutoFillBackground(False)
         side.addWidget(self.category_scroll, 1)
-        new_category = button('新建', 'newCategory', self.new_category, 'plus')
-        new_category.setAccessibleName('新建分类')
-        side.addWidget(new_category)
-        side.addStretch(4)
-        self.settings_button = icon_button('settings', '设置', self.show_settings)
-        self.settings_button.setFixedSize(36, 36)
-        self.settings_button.setStyleSheet('background:white;border:1px solid #dce3ed;border-radius:9px;')
+        self.settings_button = button('设置', 'newCategory', self.show_settings, 'settings')
+        self.settings_button.setAccessibleName('设置')
         side.addWidget(self.settings_button, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
         outer.addWidget(self.sidebar)
-        main = QtWidgets.QVBoxLayout()
-        main.setContentsMargins(20, 14, 20, 20)
-        main.setSpacing(14)
+        frame = QtWidgets.QFrame(objectName='workspace')
+        main = QtWidgets.QVBoxLayout(frame)
+        main.setContentsMargins(20, 20, 20, 20)
+        main.setSpacing(24)
         self.main_layout = main
         self.toolbar = QtWidgets.QWidget()
         self.toolbar_layout = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.LeftToRight, self.toolbar)
@@ -523,7 +693,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.toolbar_layout.setSpacing(9)
         self.tabs_scroll = QtWidgets.QScrollArea()
         self.tabs_scroll.setWidgetResizable(True)
-        self.tabs_scroll.setFixedHeight(40)
+        self.tabs_scroll.setFixedHeight(36)
         self.tabs_scroll.setMinimumWidth(0)
         self.tabs_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         self.tabs_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
@@ -539,13 +709,14 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(7)
         self.open_button = button('打开文件夹', callback=self.open_current_folder, glyph='open-folder')
-        self.copy_folder_button = button('复制文件夹路径', callback=self.copy_current_folder)
-        self.copy_button = button('复制说明文档', 'primary', self.copy_index)
+        self.copy_folder_button = button('复制文件夹路径', 'toolbarAction', self.copy_current_folder, 'link')
+        self.open_button.setObjectName('toolbarAction')
+        self.copy_button = button('复制说明文档', 'primary', self.copy_index, 'copy')
+        for control in (self.open_button, self.copy_folder_button, self.copy_button):
+            control.setFixedHeight(36)
+            control.setIconSize(QtCore.QSize(16, 16))
         self.toolbar_layout.addWidget(self.actions)
         main.addWidget(self.toolbar)
-        frame = QtWidgets.QFrame(objectName='workspace')
-        inside = QtWidgets.QVBoxLayout(frame)
-        inside.setContentsMargins(1, 1, 1, 1)
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
@@ -555,22 +726,57 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.canvas = QtWidgets.QWidget(objectName='canvas')
         self.canvas.setMinimumWidth(0)
         self.grid = QtWidgets.QGridLayout(self.canvas)
-        self.grid.setContentsMargins(20, 24, 20, 24)
-        self.grid.setSpacing(12)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(0)
         self.grid.setSizeConstraint(QtWidgets.QLayout.SizeConstraint.SetNoConstraint)
-        self.text_heading = QtWidgets.QLabel('文字', objectName='heading')
+        self.text_heading = QtWidgets.QWidget()
+        text_title_line = QtWidgets.QHBoxLayout(self.text_heading)
+        text_title_line.setContentsMargins(0, 0, 0, 0)
+        text_title_line.setSpacing(8)
+        text_icon = QtWidgets.QLabel()
+        text_icon.setFixedSize(18, 18)
+        text_icon.setPixmap(icon('type').pixmap(18, 18))
+        text_title_line.addWidget(text_icon)
+        self.text_title = QtWidgets.QLabel('文字', objectName='heading')
+        text_title_line.addWidget(self.text_title, 1)
+        self.text_toggle = button('展开', 'minor', self.toggle_text)
+        self.text_toggle.setAccessibleName('展开或收起文字区')
+        text_title_line.addWidget(self.text_toggle)
+        self.text_heading.setFixedHeight(24)
         self.media_heading = QtWidgets.QWidget()
         media_title_line = QtWidgets.QHBoxLayout(self.media_heading)
         media_title_line.setContentsMargins(0, 0, 0, 0)
+        media_title_line.setSpacing(8)
+        media_icon = QtWidgets.QLabel()
+        media_icon.setFixedSize(18, 18)
+        media_icon.setPixmap(icon('image').pixmap(18, 18))
+        media_title_line.addWidget(media_icon)
+        self.media_heading.setFixedHeight(24)
         media_title_line.addWidget(QtWidgets.QLabel('图片 / 视频 / 文档', objectName='heading'), 1)
-        self.upload_button = button('选择文件', 'minor', self.choose_files)
+        self.upload_button = button('选择文件', 'minor', self.choose_files, 'upload')
+        self.upload_button.setIconSize(QtCore.QSize(15, 15))
         media_title_line.addWidget(self.upload_button)
-        self.media_paste = button('＋\n点击粘贴', 'paste', self.paste_media)
+        self.media_paste = MediaAddButton(self.paste_media)
         self.media_paste.setAccessibleName('粘贴图片、视频或文档')
+        self.text_section = QtWidgets.QWidget()
+        self.text_grid = QtWidgets.QGridLayout(self.text_section)
+        self.media_section = QtWidgets.QWidget()
+        self.media_grid = QtWidgets.QGridLayout(self.media_section)
+        for grid in (self.text_grid, self.media_grid):
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(12)
+            grid.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.grid.addWidget(self.text_heading, 0, 0)
+        self.grid.setRowMinimumHeight(1, 12)
+        self.grid.addWidget(self.text_section, 2, 0)
+        self.grid.setRowMinimumHeight(3, 24)
+        self.grid.addWidget(self.media_heading, 4, 0)
+        self.grid.setRowMinimumHeight(5, 12)
+        self.grid.addWidget(self.media_section, 6, 0)
+        self.grid.setRowStretch(7, 1)
         self.scroll.setWidget(self.canvas)
-        inside.addWidget(self.scroll)
-        main.addWidget(frame, 1)
-        outer.addLayout(main, 1)
+        main.addWidget(self.scroll, 1)
+        outer.addWidget(frame, 1)
         self.toast = QtWidgets.QLabel(self, objectName='toast')
         self.toast.setWordWrap(True)
         self.toast.setAlignment(ALIGN_CENTER)
@@ -684,7 +890,7 @@ class NativeWindow(QtWidgets.QMainWindow):
             self._synced_revision = -1 if self.store.binding else self.store.revision
             self._after_sync.clear()
             self._sync_again = bool(self.store.binding)
-            self.centralWidget().setEnabled(True)
+            self.page_stack.setEnabled(True)
         if old:
             old.deleteLater()
         if self._closing:
@@ -710,25 +916,49 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.clear_layout(self.categories_layout)
         for category in self.state['categories']:
             row = QtWidgets.QFrame(objectName='categoryActive' if category['id'] == self.state['activeCategory'] else 'categoryRow')
+            row.setFixedHeight(40)
             line = QtWidgets.QHBoxLayout(row)
             line.setContentsMargins(0, 0, 4, 0)
             line.setSpacing(0)
-            name = button(category['name'], 'categoryName', lambda _=False, c=category: self.select_category(c['id']))
+            name = CategoryButton(category['name'], objectName='categoryName')
+            name.clicked.connect(lambda _=False, c=category: self.select_category(c['id']))
+            name.setFixedHeight(40)
             name.setMinimumWidth(0)
             name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
-            name.setToolTip(category['name'])
+            name._title_tooltip=TruncatedTooltip(name,category['name'],40)
             line.addWidget(name, 1)
-            edit = icon_button('edit', '编辑 ' + category['name'], lambda _=False, c=category, r=row: self.edit_category(c, r))
-            delete = icon_button('trash', '删除 ' + category['name'], lambda _=False, c=category: self.delete_category(c))
-            line.addWidget(edit)
-            line.addWidget(delete)
+            more = icon_button('more', '分类更多操作', lambda: None)
+            more.setFixedSize(24, 24)
+            more.setIconSize(QtCore.QSize(16, 16))
+            category_menu = FeedbackMenu(more)
+            category_menu.addAction('编辑分类', lambda _=False, c=category, r=row: self.edit_category(c, r))
+            category_menu.addAction('删除分类', lambda _=False, c=category: self.delete_category(c))
+            more.setMenu(category_menu)
+            more.setVisible(category['id'] == self.state['activeCategory'])
+            line.addWidget(more)
+            name.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            def show_menu(position, c=category, r=row, control=name):
+                menu = FeedbackMenu(control)
+                menu.addAction('编辑分类', lambda: self.edit_category(c, r))
+                menu.addAction('删除分类', lambda: self.delete_category(c))
+                menu.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
+                menu.popup(control.mapToGlobal(position))
+            name.customContextMenuRequested.connect(show_menu)
             self.categories_layout.addWidget(row)
+        new_category = button('新建分类', 'newCategory', self.new_category, 'plus')
+        new_category.setAccessibleName('新建分类')
+        self.categories_layout.addWidget(new_category)
         self.categories_layout.addStretch()
 
     def select_category(self, category_id):
-        self.save_now()
+        QtGui.QGuiApplication.inputMethod().commit()
+        if not self.save_now():
+            return
+        previous = self.state['activeCategory']
         self.state['activeCategory'] = category_id
-        self.save_now()
+        if not self.save_now():
+            self.state['activeCategory'] = previous
+            return
         self.render()
         self.scroll.verticalScrollBar().setValue(0)
 
@@ -765,12 +995,35 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def show_modal(self, dialog):
         self._dialogs.append(dialog)
+        page_mode = getattr(dialog, 'full_page', False)
+        source = self.page_stack.currentWidget() if page_mode else None
+        return_focus = QtWidgets.QApplication.focusWidget()
+        if page_mode:
+            dialog._embedded = True
+            dialog.setWindowFlags(QtCore.Qt.WindowType.Widget)
+            dialog.setModal(False)
+            dialog.setWindowModality(QtCore.Qt.WindowModality.NonModal)
+            self.page_stack.addWidget(dialog)
+            self.page_stack.setCurrentWidget(dialog)
         def finished(_):
+            if page_mode:
+                self.page_stack.removeWidget(dialog)
+                if source is not None and self.page_stack.indexOf(source) >= 0:
+                    self.page_stack.setCurrentWidget(source)
             if dialog in self._dialogs:
                 self._dialogs.remove(dialog)
+            if return_focus is not None:
+                try:
+                    if return_focus.isVisible():
+                        return_focus.setFocus()
+                except RuntimeError:
+                    pass
             dialog.deleteLater()
         dialog.finished.connect(finished)
-        dialog.open()
+        if page_mode:
+            dialog.show()
+        else:
+            dialog.open()
         return dialog
 
     def confirm(self, title, message, accepted, action_label='删除'):
@@ -845,16 +1098,22 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.tabs_layout.addStretch()
 
     def page_menu(self, page, position):
-        menu = QtWidgets.QMenu(self)
+        menu = FeedbackMenu(self)
         action = menu.addAction('删除此页')
         action.setEnabled(len(self.current_category()['pages']) > 1)
         action.triggered.connect(lambda: self.delete_page(page))
         menu.popup(position)
 
     def select_page(self, page_id):
-        self.save_now()
-        self.current_category()['activePage'] = page_id
-        self.save_now()
+        QtGui.QGuiApplication.inputMethod().commit()
+        if not self.save_now():
+            return
+        category = self.current_category()
+        previous = category['activePage']
+        category['activePage'] = page_id
+        if not self.save_now():
+            category['activePage'] = previous
+            return
         self.render_tabs()
         self.render_cards()
         self.scroll.verticalScrollBar().setValue(0)
@@ -885,17 +1144,63 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def render_cards(self):
         self.thumbnails.stop()
-        for card in self.text_cards + self.media_cards:
-            self.grid.removeWidget(card)
+        for card in self.text_cards:
+            self.text_grid.removeWidget(card)
+            card.hide()
+        for card in self.media_cards:
+            self.media_grid.removeWidget(card)
             card.deleteLater()
+        valid_pages = {p['id'] for c in self.state['categories'] for p in c['pages']}
+        for page_id in list(self._text_card_cache):
+            if page_id not in valid_pages or self._cache_epoch != self._storage_epoch:
+                for card in self._text_card_cache.pop(page_id):
+                    card.deleteLater()
+        self._cache_epoch = self._storage_epoch
         page = self.current_page()
-        self.text_cards = [TextCard(self, page, item) for item in page['text']]
-        self.text_cards.append(TextCard(self, page))
+        cached = self._text_card_cache.get(page['id'], [])
+        by_id = {c.model['id']: c for c in cached if c.model is not None}
+        cards = []
+        for item in page['text']:
+            card = by_id.pop(item['id'], None)
+            if card is None:
+                card = TextCard(self, page, item)
+            else:
+                card.page, card.model = page, item
+                if card.editor.toPlainText() != item['text']:
+                    blocker = QtCore.QSignalBlocker(card.editor)
+                    card.editor.setPlainText(item['text'])
+                    del blocker
+            cards.append(card)
+        for card in by_id.values():
+            card.deleteLater()
+        empty = next((c for c in cached if c.model is None), None)
+        focus_empty = empty is None and not page['text']
+        if empty is None:
+            empty = TextCard(self, page)
+        empty.page = page
+        cards.append(empty)
+        self.text_cards = cards
+        self._text_card_cache[page['id']] = cards
         self.media_cards = [MediaCard(self, page, item) for item in page['media']]
         self.reflow()
+        if focus_empty:
+            def focus_input():
+                if not self._closing and empty in self.text_cards and self.page_stack.currentWidget() is self.work_page:
+                    empty.editor.setFocus()
+            QtCore.QTimer.singleShot(0, focus_input)
 
     def append_empty_text(self):
+        page_id = self.current_page()['id']
+        if len(self.current_page()['text']) > 2 * getattr(self, 'text_columns', 4) - 1:
+            self._text_expanded[page_id] = True
         self.text_cards.append(TextCard(self, self.current_page()))
+        self.reflow()
+
+    def toggle_text(self):
+        QtGui.QGuiApplication.inputMethod().commit()
+        page_id = self.current_page()['id']
+        self._text_expanded[page_id] = not self._text_expanded.get(page_id, False)
+        self.text_toggle.setFocus()
         self.reflow()
 
     def resizeEvent(self, event):
@@ -904,6 +1209,11 @@ class NativeWindow(QtWidgets.QMainWindow):
             self.layout_timer.start(0)
         if hasattr(self, 'toast') and self.toast.isVisible():
             self.toast.move((self.width()-self.toast.width())//2, 24)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QtCore.QEvent.Type.WindowStateChange and hasattr(self, 'title_bar'):
+            self.title_bar.update_maximized()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -915,70 +1225,64 @@ class NativeWindow(QtWidgets.QMainWindow):
             return
         self.layout_timer.stop()
         width = self.width()
-        self.sidebar.setFixedWidth(122 if width < 620 else 142 if width < 850 else 190)
-        vertical_toolbar = width < 1000
-        self.toolbar_layout.setDirection(QtWidgets.QBoxLayout.Direction.TopToBottom if vertical_toolbar else QtWidgets.QBoxLayout.Direction.LeftToRight)
+        self.sidebar.setFixedWidth(144 if width < 700 else 164 if width < 1150 else 208)
+        self.toolbar_layout.setDirection(QtWidgets.QBoxLayout.Direction.TopToBottom if width < 1000 else QtWidgets.QBoxLayout.Direction.LeftToRight)
         for control in (self.open_button, self.copy_folder_button, self.copy_button):
             self.actions_layout.removeWidget(control)
-        if width < 850:
+        if width < 700:
             self.actions_layout.addWidget(self.open_button, 0, 0)
             self.actions_layout.addWidget(self.copy_folder_button, 0, 1)
             self.actions_layout.addWidget(self.copy_button, 1, 0, 1, 2)
         else:
-            self.actions_layout.addWidget(self.open_button, 0, 0)
-            self.actions_layout.addWidget(self.copy_folder_button, 0, 1)
-            self.actions_layout.addWidget(self.copy_button, 0, 2)
+            for i, control in enumerate((self.open_button, self.copy_folder_button, self.copy_button)):
+                self.actions_layout.addWidget(control, 0, i)
         self.toolbar_layout.activate()
         self.main_layout.activate()
-        available = max(240, self.scroll.viewport().width()-40)
-        if width >= 1150:
-            columns, text_count, media_count, stacked = 8, 2, 6, False
-        elif width >= 850:
-            columns, text_count, media_count, stacked = 5, 2, 3, False
-        elif width >= 620:
-            columns, text_count, media_count, stacked = 6, 2, 3, True
-        else:
-            columns, text_count, media_count, stacked = 2, 1, 2, True
-        self.grid_columns = columns
-        while self.grid.count():
-            self.grid.takeAt(0)
-        for i in range(8):
-            self.grid.setColumnMinimumWidth(i, 0)
-            self.grid.setColumnStretch(i, 0)
-        for i in range(100):
-            self.grid.setRowStretch(i, 0)
-        unit = max(1, (available - 12*(columns-1))//columns)
-        for i in range(columns):
-            self.grid.setColumnMinimumWidth(i, unit)
-        if stacked:
-            text_span = columns//text_count
-            media_span = columns//media_count
-            self.grid.addWidget(self.text_heading, 0, 0, 1, columns)
-            for i, card in enumerate(self.text_cards):
-                self._place(card, 1+i//text_count, (i%text_count)*text_span, text_span, unit)
-            media_start = 2+(len(self.text_cards)-1)//text_count
-            self.media_heading.setFixedWidth(columns*unit+12*(columns-1))
-            self.grid.addWidget(self.media_heading, media_start, 0, 1, columns)
-            for i, card in enumerate(self.media_cards+[self.media_paste]):
-                self._place(card, media_start+1+i//media_count, (i%media_count)*media_span, media_span, unit)
-            last = media_start+2+len(self.media_cards)//media_count
-        else:
-            self.grid.addWidget(self.text_heading, 0, 0, 1, text_count)
-            self.media_heading.setFixedWidth(media_count*unit+12*(media_count-1))
-            self.grid.addWidget(self.media_heading, 0, text_count, 1, media_count)
-            for i, card in enumerate(self.text_cards):
-                self._place(card, 1+i//text_count, i%text_count, 1, unit)
-            for i, card in enumerate(self.media_cards+[self.media_paste]):
-                self._place(card, 1+i//media_count, text_count+i%media_count, 1, unit)
-            last = 2+max((len(self.text_cards)-1)//text_count, len(self.media_cards)//media_count)
-        self.grid.setRowStretch(last, 1)
+        available = max(1, self.scroll.viewport().width())
+        self.text_columns = max(1, min(4, (available + 12) // 232))
+        self.media_columns = max(1, min(5, (available + 12) // 187))
+        self.grid_columns = self.media_columns
+        capacity = 2 * self.text_columns - 1
+        page_id = self.current_page()['id']
+        overflow = len(self.text_cards) > 2 * self.text_columns
+        expanded = self._text_expanded.get(page_id, False)
+        focus = QtWidgets.QApplication.focusWidget()
+        focused_card = next((c for c in self.text_cards if c.editor is focus and not c.editor.isReadOnly()), None)
+        if focused_card is not None and focused_card in self.text_cards[capacity:-1]:
+            expanded = True
+            self._text_expanded[page_id] = True
+        self.text_title.setText('文字 (' + str(len(self.current_page()['text'])) + ')' if overflow else '文字')
+        self.text_toggle.setVisible(overflow)
+        self.text_toggle.setText('收起' if expanded else '展开')
+        visible_text = self.text_cards if expanded or not overflow else self.text_cards[:capacity] + self.text_cards[-1:]
+        for card in self.text_cards:
+            card.setVisible(card in visible_text)
+        self._place_grid(self.text_grid, visible_text, self.text_columns, available, True)
+        self._place_grid(self.media_grid, self.media_cards + [self.media_paste], self.media_columns, available, False)
         self.grid.activate()
+        self.canvas.setMinimumHeight(self.grid.minimumSize().height())
         self.canvas.updateGeometry()
 
-    def _place(self, widget, row, column, span, unit):
-        card_width = unit*span+12*(span-1)
-        widget.setFixedSize(card_width, max(124, round(card_width/1.12)))
-        self.grid.addWidget(widget, row, column, 1, span, QtCore.Qt.AlignmentFlag.AlignTop)
+    @staticmethod
+    def _place_grid(grid, cards, columns, available, text):
+        while grid.count():
+            grid.takeAt(0)
+        for i in range(5):
+            grid.setColumnMinimumWidth(i, 0)
+            grid.setColumnStretch(i, 0)
+        gap = 12 if text else 16
+        unit = max(1, (available - gap * (columns - 1)) // columns)
+        grid.setSpacing(gap)
+        height = 128 if text else round(unit * 3 / 4) + 46
+        for i in range(columns):
+            grid.setColumnMinimumWidth(i, unit)
+            grid.setColumnStretch(i, 1)
+        for i, card in enumerate(cards):
+            card.setFixedSize(unit, height)
+            grid.addWidget(card, i // columns, i % columns, QtCore.Qt.AlignmentFlag.AlignLeft)
+        rows = (len(cards) + columns - 1) // columns
+        grid.parentWidget().setFixedHeight(rows * height + max(0, rows - 1) * gap)
+        grid.activate()
 
     def choose_files(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, '选择文件', '', '所有文件 (*)')
@@ -1065,14 +1369,22 @@ class NativeWindow(QtWidgets.QMainWindow):
             page['media'].remove(model)
 
     def dragEnterEvent(self, event):
+        if self.page_stack.currentWidget() is not self.work_page:
+            event.ignore()
+            return
         if event.mimeData().hasUrls() or event.mimeData().hasImage():
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        if self.page_stack.currentWidget() is not self.work_page:
+            event.ignore()
+            return
         self.paste_media(event.mimeData())
         event.acceptProposedAction()
 
     def keyPressEvent(self, event):
+        if self.page_stack.currentWidget() is not self.work_page:
+            return super().keyPressEvent(event)
         if event.matches(QtGui.QKeySequence.StandardKey.Paste):
             focus = QtWidgets.QApplication.focusWidget()
             if isinstance(focus, (QtWidgets.QLineEdit, QtWidgets.QTextEdit)):
@@ -1081,7 +1393,9 @@ class NativeWindow(QtWidgets.QMainWindow):
             if mime.hasUrls() or mime.hasImage() or mime.hasHtml():
                 self.paste_media(mime)
             elif mime.hasText() and mime.text().strip():
-                self.text_cards[-1].editor.insertPlainText(mime.text())
+                editor = self.text_cards[-1].editor
+                editor.setFocus()
+                editor.insertPlainText(mime.text())
             return
         super().keyPressEvent(event)
 
@@ -1093,35 +1407,74 @@ class NativeWindow(QtWidgets.QMainWindow):
                 self.render_cards()
         return self.confirm('删除「'+model.get('title', model['name'])+'」？', '该素材将被删除。', remove)
 
+    def delete_text(self, page, model, editing_dialog=None):
+        def remove():
+            if model not in page['text']:
+                return
+            index = page['text'].index(model)
+            page['text'].remove(model)
+            if not self.save_now():
+                page['text'].insert(index, model)
+                return
+            if editing_dialog is not None:
+                editing_dialog.accept()
+            self.render_cards()
+        return self.confirm('删除文字卡片？', '该文字卡片将被删除。', remove)
+
     def preview_text(self, page, model):
-        dialog = Modal(self, '文字', 760)
+        if not self.save_now():
+            return
+        dialog = Modal(self, '编辑文字', 720)
+        position = self.scroll.verticalScrollBar().value()
         editor = QtWidgets.QTextEdit()
+        dialog.text_editor = editor
+        editor.setAccessibleName('文字全文')
         editor.setAcceptRichText(False)
         editor.setPlainText(model['text'])
-        editor.setMinimumHeight(min(340, self.height()-220))
+        editor.setMinimumHeight(max(80, min(340, self.height() - 240)))
         editor.setVerticalScrollBarPolicy(HIDDEN_BAR)
-        editor.setStyleSheet('background:#f6f8fb;border:1px solid #dce3ed;border-radius:9px;padding:12px;')
+        editor.setHorizontalScrollBarPolicy(HIDDEN_BAR)
+        editor.setObjectName('field')
         dialog.content.addWidget(editor)
-        def edit():
+        error = QtWidgets.QLabel()
+        error.setWordWrap(True)
+        error.hide()
+        dialog.content.addWidget(error)
+        def save():
+            if model not in page['text']:
+                error.setText('文字已不存在。')
+                error.show()
+                return
+            old_text = model['text']
             model['text'] = editor.toPlainText()
+            if not self.save_now():
+                model['text'] = old_text
+                error.setText('未能保存，请重试。')
+                error.show()
+                return
             for card in self.text_cards:
                 if card.model is model:
-                    card.editor.blockSignals(True)
+                    blocker = QtCore.QSignalBlocker(card.editor)
                     card.editor.setPlainText(model['text'])
-                    card.editor.blockSignals(False)
-            self.schedule_save()
-        editor.textChanged.connect(edit)
-        def remove():
-            def confirmed():
-                if model in page['text']:
-                    page['text'].remove(model)
-                    self.save_now()
-                    dialog.accept()
-                    self.render_cards()
-            self.confirm('删除文字卡片？', '该文字卡片将被删除。', confirmed)
-        dialog.footer.insertWidget(0, button('删除', callback=remove))
-        dialog.footer.addWidget(button('复制文字', 'primary', lambda: QtWidgets.QApplication.clipboard().setText(editor.toPlainText())))
+                    card.editor.viewport().update()
+                    del blocker
+            dialog.accept()
+        menu_button = icon_button('edit', '文字操作', lambda: None)
+        menu = FeedbackMenu(menu_button)
+        menu.addAction('复制文字', lambda: QtWidgets.QApplication.clipboard().setText(editor.toPlainText()))
+        menu.addAction('删除', lambda: self.delete_text(page, model, dialog))
+        menu_button.setMenu(menu)
+        dialog.footer.insertWidget(0, menu_button)
+        dialog.footer.addWidget(button('取消', callback=dialog.reject))
+        dialog.save_button = button('保存', 'primary', save)
+        dialog.footer.addWidget(dialog.save_button)
+        def restore(_):
+            if self.current_page()['id'] == page['id']:
+                self.scroll.verticalScrollBar().setValue(position)
+        dialog.finished.connect(restore)
         self.show_modal(dialog)
+        editor.setFocus()
+        return dialog
 
     def preview_media(self, page, model):
         if model['kind']=='image':
@@ -1210,6 +1563,8 @@ class NativeWindow(QtWidgets.QMainWindow):
             if len(raw)>64*1024*1024:
                 raise ValueError('图片过大，请使用“打开原文件”。')
             dialog=AIImageDialog(self,target,raw,self.settings_store,self.image_client)
+            if hasattr(dialog, 'set_image_name'):
+                dialog.set_image_name(model.get('name', ''))
         except Exception as exc:
             if lease:
                 lease.release()
@@ -1287,7 +1642,7 @@ class NativeWindow(QtWidgets.QMainWindow):
                 self.show()
         for preview in list(self._ai_previews):
             if preview.session_active:
-                preview.reload_settings()
+                preview.reload_settings(preserve_session=True)
 
     def export_default(self,name):
         directory=self.settings_store.snapshot()['export_directory']
@@ -1371,7 +1726,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.sync_timer.stop()
         self._after_sync.clear()
         self._sync_again=False
-        self.centralWidget().setEnabled(False)
+        self.page_stack.setEnabled(False)
         def begin():
             if self._job:
                 QtCore.QTimer.singleShot(25,begin)
@@ -1395,7 +1750,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         toggle = button('暂停')
         toggle.clicked.connect(lambda: player.pause() if player.playbackState() == QMediaPlayer.PlaybackState.PlayingState else player.play())
         player.playbackStateChanged.connect(lambda state: toggle.setText('暂停' if state == QMediaPlayer.PlaybackState.PlayingState else '播放'))
-        slider = QtWidgets.QSlider(QtCore.Qt.Orientation.Horizontal)
+        slider = FeedbackSlider(QtCore.Qt.Orientation.Horizontal)
         slider.setRange(0, 0)
         player.durationChanged.connect(lambda duration: slider.setRange(0, int(duration)))
         player.positionChanged.connect(lambda position: slider.setValue(int(position)) if not slider.isSliderDown() else None)
@@ -1518,7 +1873,10 @@ class NativeWindow(QtWidgets.QMainWindow):
             dialog=self._settings_dialog
             if section in dialog.navigation:
                 dialog.select_section(tuple(dialog.navigation).index(section))
-            dialog.raise_()
+            if getattr(dialog, 'full_page', False):
+                self.page_stack.setCurrentWidget(dialog)
+            else:
+                dialog.raise_()
             return dialog
         try:
             from .settings_dialog import SettingsDialog
@@ -1557,7 +1915,7 @@ class NativeWindow(QtWidgets.QMainWindow):
             self._importing = True
             self.save_timer.stop()
             self.sync_timer.stop()
-            self.centralWidget().setEnabled(False)
+            self.page_stack.setEnabled(False)
             def complete(_):
                 self.state = deepcopy(self.store.state)
                 self._last_saved_hash = self._state_hash()

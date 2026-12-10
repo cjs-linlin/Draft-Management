@@ -72,13 +72,17 @@ class NativeUIFlow(unittest.TestCase):
             self.window.resize(width,height)
             settle()
             self.window.reflow()
-            settle()
+            for _ in range(5):APP.processEvents()
             cards=self.window.text_cards[:2]+self.window.media_cards
             if width>=1150:
-                self.assertEqual(len({c.y() for c in cards}),1)
-                self.assertLessEqual(max(c.width() for c in cards)-min(c.width() for c in cards),1)
+                self.assertEqual(self.window.text_columns,4)
+                self.assertEqual(self.window.media_columns,5)
+                text_bottom=self.window.text_section.mapTo(self.window.canvas,QtCore.QPoint(0,self.window.text_section.height())).y()
+                media_top=self.window.media_section.mapTo(self.window.canvas,QtCore.QPoint()).y()
+                self.assertGreater(media_top,text_bottom)
             for card in cards:
-                self.assertLessEqual(card.x()+card.width(),self.window.canvas.width())
+                if not card.isHidden():
+                    self.assertLessEqual(card.mapTo(self.window.canvas,QtCore.QPoint(card.width(),0)).x(),self.window.canvas.width())
             for control in (self.window.open_button,self.window.copy_folder_button,self.window.copy_button):
                 rect=control.rect()
                 right=control.mapTo(self.window,rect.bottomRight()).x()
@@ -97,10 +101,12 @@ class NativeUIFlow(unittest.TestCase):
         self.assertEqual(other.name,'第'+str(new_number)+'页')
 
     def test_edit_preview_rename_delete_and_reopen(self):
-        editor=self.window.text_cards[0].editor
-        editor.setFocus()
+        model=self.window.current_page()['text'][0]
+        dialog=self.window.preview_text(self.window.current_page(),model)
+        editor=dialog.text_editor
+        editor.moveCursor(QtGui.QTextCursor.MoveOperation.Start)
         QtTest.QTest.keyClicks(editor,'native ')
-        self.window.save_now()
+        dialog.save_button.click();settle()
         self.assertTrue(self.store.state['categories'][0]['pages'][0]['text'][0]['text'].startswith('native '))
         card=self.window.media_cards[0]
         card.name.setText('拍摄参考')

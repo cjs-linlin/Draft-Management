@@ -48,9 +48,11 @@ def main():
     application.setApplicationName('草稿箱')
     application.setOrganizationName('DraftBox')
     application.setApplicationDisplayName('草稿箱')
-    font = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts' / 'msyh.ttc'
-    if font.exists():
-        QtGui.QFontDatabase.addApplicationFont(str(font))
+    font_directory = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
+    for filename in ('msyh.ttc', 'msyhbd.ttc'):
+        font = font_directory / filename
+        if font.exists():
+            QtGui.QFontDatabase.addApplicationFont(str(font))
     application.setFont(QtGui.QFont('Microsoft YaHei', 10))
     server_name = 'DraftBoxNative-' + hashlib.sha256(str(data_dir).casefold().encode()).hexdigest()[:20]
     if args.quit:

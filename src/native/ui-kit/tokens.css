@@ -1,0 +1,118 @@
+/* 1. 颜色：表面、文字、描边、中性状态、内容柔色与六色调色盘。 */
+:root,[data-theme="S1"]{
+ --bg-canvas:#F5F6F8; --bg-island:#FFFFFF; --bg-subtle:#F3F4F6; --bg-hover:#EBEDF0; --bg-active:#DDE1E6; --bg-scrim:rgba(0,0,0,.32);
+ --text-primary:#111827; --text-secondary:#6B7280; --text-tertiary:#9CA3AF;
+ --border-hairline:rgba(0,0,0,.06); --border-subtle:rgba(0,0,0,.08); --border-input:rgba(0,0,0,.11); --border-strong:rgba(0,0,0,.18);
+ --accent:#18181B; --accent-hover:#27272A; --accent-fg:#FFFFFF; --dot-grid:rgba(0,0,0,.075);
+ --selection-bg:rgba(24,24,27,.12); --selection-text:#18181B;
+ --status-bg:rgba(0,0,0,.03); --status-border:rgba(0,0,0,.08); --status-text:#374151;
+ --status-review-dot:#9A8455; --status-done-dot:#6F8B79; --status-draft-dot:#8A929E;
+ --danger:#DC2626; --danger-bg:#FEF2F2; --danger-hover:#B91C1C; --danger-active-bg:#FEE2E2;
+ --tint-sage:#EDF2EE; --tint-sand:#F5EFEA; --tint-sky:#EAF1F4; --tint-lavender:#EEF0F6; --tint-cream:#F4F1EA; --tint-stone:#F1EDEA;
+ --mockup-surface:rgba(255,255,255,.86);
+ --nav-bg:var(--bg-island); --nav-text:var(--text-secondary); --nav-active-bg:var(--bg-hover); --nav-active-text:var(--text-primary); --nav-border:var(--border-hairline);
+ --background-image:none; --background-strength:.2; --canvas-background:none; --canvas-background-size:cover;
+ --swatch-1:#18181B; --swatch-2:#6B7280; --swatch-3:#FFFFFF; --swatch-4:#6F8B79; --swatch-5:#9A8455; --swatch-6:#A66B6B;
+}
+[data-theme="S2"]{
+ color-scheme:dark;
+ --bg-canvas:#0B0C0E; --bg-island:#14161A; --bg-subtle:#1C1F24; --bg-hover:#242830; --bg-active:#303641; --bg-scrim:rgba(0,0,0,.32);
+ --text-primary:#F3F4F6; --text-secondary:#8E95A2; --text-tertiary:#5D6470;
+ --border-hairline:rgba(255,255,255,.07); --border-subtle:rgba(255,255,255,.10); --border-input:rgba(255,255,255,.13); --border-strong:rgba(255,255,255,.22);
+ --accent:#F4F4F5; --accent-hover:#E4E4E7; --accent-fg:#111827; --dot-grid:rgba(255,255,255,.085);
+ --selection-bg:rgba(255,255,255,.18); --selection-text:#F4F4F5;
+ --status-bg:rgba(255,255,255,.04); --status-border:rgba(255,255,255,.08); --status-text:#D1D5DB;
+ --status-review-dot:#B6A279; --status-done-dot:#94AF9F; --status-draft-dot:#9CA3AF;
+ --danger:#F87171; --danger-bg:rgba(239,68,68,.15); --danger-hover:#DC2626; --danger-active-bg:rgba(239,68,68,.24);
+ --tint-sage:#181E1B; --tint-sand:#201C19; --tint-sky:#171E21; --tint-lavender:#1A1C24; --tint-cream:#1F1E19; --tint-stone:#1E1B1A;
+ --mockup-surface:rgba(255,255,255,.06);
+}
+/* 2. 字体：五档字号、四档字重；字体选择器的用户选项属于实例输入。 */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(assets/fonts/Inter-latin-1.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url(assets/fonts/Inter-latin-1.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(assets/fonts/Inter-latin-1.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url(assets/fonts/Inter-latin-1.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+:root{
+ --font-sans:Inter,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",sans-serif;
+ --font-mono:"Cascadia Code",Consolas,monospace;
+ --font-size-12:12px; --font-size-13:13px; --font-size-14:14px; --font-size-16:16px; --font-size-24:24px;
+ --font-weight-regular:400; --font-weight-medium:500; --font-weight-semibold:600; --font-weight-bold:700;
+}
+.num-tabular{font-variant-numeric:tabular-nums}
+/* 3. 圆角：外岛 > 卡片 > 控件；圆形与胶囊共用最大圆角。 */
+:root{--radius-island:16px;--radius-card:12px;--radius-control:8px;--radius-pill:999px}
+/* 4. 控件高度与间距：公共骨架几何使用语义 Token，业务专属几何留在实例。 */
+:root{--h-sm:28px;--h-md:36px;--h-lg:42px;--h-row:54px;--gap-island:12px;--pad-panel:20px;--gap-section:20px;--gap-inline:8px}
+/* L5 设置中心固定节奏：短窗仅滚动正文，不压缩页头/标签/分组间距。 */
+:root{
+ --l5-nav-heading-gap:18px;--l5-nav-item-height:40px;--l5-nav-item-gap:4px;
+ --l5-head-pad-y:20px;--l5-head-pad-x:28px;--l5-head-title-size:16px;--l5-head-subtitle-size:12px;--l5-head-title-gap:8px;
+ --l5-body-pad-y:24px;--l5-body-pad-x:28px;--l5-group-gap:24px;--l5-label-gap:8px;
+ --l5-select-width:260px;--l5-list-action-size:36px;
+ --list-editor-side-min:140px;--list-editor-side-max:200px;
+ --segmented-inset:3px;--select-popup-padding:4px;
+}
+/* 5. 阴影与毛玻璃：只保留岛、浮层、弹窗三个角色。 */
+:root,[data-theme="S1"]{
+ --surface-blur:0px;
+ --shadow-card:0 2px 8px rgba(15,23,42,.045); --shadow-card-hover:0 10px 24px rgba(15,23,42,.08);
+ --shadow-island:0 2px 10px rgba(15,23,42,.03),0 1px 2px rgba(15,23,42,.03);
+ --shadow-popover:0 10px 30px rgba(15,23,42,.08),0 2px 6px rgba(15,23,42,.04);
+ --shadow-modal:0 10px 30px rgba(15,23,42,.08),0 2px 6px rgba(15,23,42,.04);
+ --glass-bg:rgba(255,255,255,.72);--glass-blur:16px;
+}
+[data-theme="S2"]{
+ --shadow-card:0 2px 8px rgba(0,0,0,.22); --shadow-card-hover:0 10px 24px rgba(0,0,0,.40);
+ --shadow-island:0 2px 12px rgba(0,0,0,.28);
+ --shadow-popover:0 14px 36px rgba(0,0,0,.52);--shadow-modal:0 14px 36px rgba(0,0,0,.52);
+ --glass-bg:rgba(20,22,26,.78);
+}
+/* 6. 五级层叠：基础 / 悬浮 / 菜单 / 模态 / 顶层反馈。 */
+:root{--z-base:1;--z-floating:20;--z-popover:40;--z-modal:60;--z-top:80}
+/* 7. 动效、焦点与基础重置：仅内容区滚动，滚动条宽5px。 */
+:root,[data-theme="S1"]{--dur-fast:150ms;--dur-base:200ms;--ease-interaction:ease;--ease-out:cubic-bezier(.2,0,0,1);--focus-ring:rgba(24,24,27,.08);color-scheme:light}
+[data-theme="S2"]{--focus-ring:rgba(244,244,245,.14);color-scheme:dark}
+*,*::before,*::after{box-sizing:border-box;caret-color:var(--text-primary)}
+::selection{background:var(--selection-bg);color:var(--selection-text)}
+html,body{margin:0;padding:0;width:100%;height:100vh;overflow:hidden;display:flex;flex-direction:column;background:var(--bg-canvas);color:var(--text-primary);font-family:var(--font-sans);font-size:var(--font-size-14);font-weight:var(--font-weight-regular);line-height:1.5;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+button,input,textarea,select{font-family:inherit;font-size:inherit;font-weight:inherit;color:inherit;outline:none}
+button{border:0;background:transparent;padding:0;cursor:pointer}
+button:disabled{cursor:not-allowed}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--focus-ring)}
+[hidden]{display:none!important}
+.truncate{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scroll-y{overflow-y:auto;overflow-x:hidden}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border-input);border-radius:var(--radius-pill)}
+::-webkit-scrollbar-thumb:hover{background:var(--border-strong)}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--border-input) transparent}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}

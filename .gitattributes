@@ -1,0 +1,7 @@
+# The UI kit manifest hashes exact bytes; Git must not rewrite these files.
+src/native/ui-kit/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+src/native/ui-kit.css -text
+src/native/theme-override.css -text
+src/native/theme-spec.json -text
+# Preserve the upstream license verbatim, including its original spacing.
+src/native/ui-kit/assets/fonts/OFL.txt -text whitespace=-blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
