@@ -1042,7 +1042,7 @@ def ui_loopback_and_storage():
         for index, (control, modifiers, key) in enumerate((
             (d.preview, QtCore.Qt.KeyboardModifier.ControlModifier, QtCore.Qt.Key.Key_V),
             (d.prompt, QtCore.Qt.KeyboardModifier.ControlModifier, QtCore.Qt.Key.Key_V),
-            (d.model.lineEdit(), QtCore.Qt.KeyboardModifier.ShiftModifier, QtCore.Qt.Key.Key_Insert))):
+            (d.model, QtCore.Qt.KeyboardModifier.ShiftModifier, QtCore.Qt.Key.Key_Insert))):
             mime.setImageData(QtGui.QImage.fromData(png(("gold", "violet", "cyan")[index])))
             before = len(d.references)
             QtTest.QTest.keyClick(control, key, modifiers)

@@ -108,7 +108,7 @@ class CategoryButton(FeedbackButton):
         option.text = ''
         option.icon = QtGui.QIcon()
         painter = QtWidgets.QStylePainter(self)
-        self.paint_button(painter,option,draw_label=False)
+        self.paint_button(painter,option,draw_label=False,draw_feedback=False)
         icon('folder').paint(painter, QtCore.QRect(10, (self.height()-18)//2, 18, 18),QtCore.Qt.AlignmentFlag.AlignCenter,
                              QtGui.QIcon.Mode.Normal if self.isEnabled() else QtGui.QIcon.Mode.Disabled)
         rect = QtCore.QRect(38, 0, max(1, self.width()-40), self.height())
@@ -678,9 +678,11 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.category_scroll.setWidget(category_canvas)
         category_canvas.setAutoFillBackground(False)
         side.addWidget(self.category_scroll, 1)
-        self.settings_button = button('设置', 'newCategory', self.show_settings, 'settings')
+        self.settings_button = button('设置', 'sidebarSettings', self.show_settings, 'settings')
         self.settings_button.setAccessibleName('设置')
-        side.addWidget(self.settings_button, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+        self.settings_button.setFlat(True)
+        self.settings_button.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        side.addWidget(self.settings_button)
         outer.addWidget(self.sidebar)
         frame = QtWidgets.QFrame(objectName='workspace')
         main = QtWidgets.QVBoxLayout(frame)
@@ -915,7 +917,7 @@ class NativeWindow(QtWidgets.QMainWindow):
     def render_categories(self):
         self.clear_layout(self.categories_layout)
         for category in self.state['categories']:
-            row = QtWidgets.QFrame(objectName='categoryActive' if category['id'] == self.state['activeCategory'] else 'categoryRow')
+            row = FeedbackFrame(objectName='categoryActive' if category['id'] == self.state['activeCategory'] else 'categoryRow')
             row.setFixedHeight(40)
             line = QtWidgets.QHBoxLayout(row)
             line.setContentsMargins(0, 0, 4, 0)
@@ -926,16 +928,20 @@ class NativeWindow(QtWidgets.QMainWindow):
             name.setMinimumWidth(0)
             name.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
             name._title_tooltip=TruncatedTooltip(name,category['name'],40)
+            name.installEventFilter(row)
             line.addWidget(name, 1)
             more = icon_button('more', '分类更多操作', lambda: None)
             more.setFixedSize(24, 24)
             more.setIconSize(QtCore.QSize(16, 16))
+            more.installEventFilter(row)
             category_menu = FeedbackMenu(more)
             category_menu.addAction('编辑分类', lambda _=False, c=category, r=row: self.edit_category(c, r))
             category_menu.addAction('删除分类', lambda _=False, c=category: self.delete_category(c))
             more.setMenu(category_menu)
-            more.setVisible(category['id'] == self.state['activeCategory'])
             line.addWidget(more)
+            # Parent first: showing an unattached QPushButton creates a native
+            # top-level window (and a detached shadow) in the screen centre.
+            more.setVisible(category['id'] == self.state['activeCategory'])
             name.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
             def show_menu(position, c=category, r=row, control=name):
                 menu = FeedbackMenu(control)

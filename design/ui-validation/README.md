@@ -18,3 +18,13 @@
 ![危险操作悬停](delete-hover.png)
 
 完整过程、测试限制及独立复审见[实施记录](../../docs/interaction-feedback.md)。本机完整状态核对页保留在被Git忽略的`output/interaction-feedback/comparison.html`。
+
+## 图片面板与侧栏追加修复
+
+2026-12-10，desktop-ui-005。以下为独立合成库的Qt实测截图，正式程序已按原生更新流程同步；[验证与边界](../../docs/image-panel-feedback.md)。
+
+![风格文案与模型下拉](image-panel.png)
+
+![设置整行悬停](settings-row-hover.png)
+
+![分类按下使用整行统一底色](category-row-pressed.png)

@@ -296,7 +296,7 @@ class ImageWidgetsTest(unittest.TestCase):
         shortcut = QtGui.QShortcut(QtGui.QKeySequence.StandardKey.Paste, self.owner)
         shortcut.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
         shortcut.activated.connect(lambda: underlying.append(True))
-        controls = [self.dialog.prompt, self.dialog.model.lineEdit(), self.dialog.preview,
+        controls = [self.dialog.prompt, self.dialog.model, self.dialog.preview,
                     self.dialog.style_buttons['none']]
         for index, control in enumerate(controls):
             self.mime = image_mime(image_bytes(['#abcdff', '#abcdef', '#aabbcc', '#ccabef'][index]))
@@ -333,9 +333,9 @@ class ImageWidgetsTest(unittest.TestCase):
         self.assertTrue(self.dialog.tools_scroll.isVisible())
         self.assertEqual(self.dialog.prompt.toPlainText(), text.text())
         self.mime = text
-        self.dialog.model.lineEdit().clear()
-        self.dialog._paste(self.dialog.model.lineEdit())
-        self.assertIn('普通文字', self.dialog.model.currentText())
+        model = self.dialog.model.currentText()
+        self.dialog._paste(None)
+        self.assertEqual(self.dialog.model.currentText(), model)
 
     def test_context_menu_viewport_pastes_text_and_model_menu_routes_images(self):
         self.mime.setText('普通粘贴')
@@ -351,7 +351,7 @@ class ImageWidgetsTest(unittest.TestCase):
         self.wait_references()
         self.assertEqual(self.dialog.prompt.toPlainText(), '普通粘贴')
         self.mime = image_mime(self.generated)
-        edit = self.dialog.model.lineEdit()
+        edit = self.dialog.model
         event = QtGui.QContextMenuEvent(QtGui.QContextMenuEvent.Reason.Mouse, QtCore.QPoint(8, 8),
                                        edit.mapToGlobal(QtCore.QPoint(8, 8)))
         APP.sendEvent(edit, event)
@@ -455,7 +455,7 @@ class ImageWidgetsTest(unittest.TestCase):
         shortcut.setContext(QtCore.Qt.ShortcutContext.ApplicationShortcut)
         shortcut.activated.connect(lambda: underlying.append(True))
         self.assertFalse(self.dialog._has_media(self.mime))
-        for editor in (self.dialog.prompt, self.dialog.model.lineEdit()):
+        for editor in (self.dialog.prompt,):
             for key, modifiers in [(QtCore.Qt.Key.Key_V, QtCore.Qt.KeyboardModifier.ControlModifier),
                                    (QtCore.Qt.Key.Key_Insert, QtCore.Qt.KeyboardModifier.ShiftModifier)]:
                 editor.clear()
@@ -611,22 +611,22 @@ class ImageWidgetsTest(unittest.TestCase):
 
     def test_model_idle_elides_right_and_tooltip_request_keep_complete_id(self):
         full='doubao-seedream-5-0-flash-260915-custom-model-for-layout-verification'
-        edit=self.dialog.model.lineEdit()
-        edit.setFocus();edit.selectAll()
-        QtTest.QTest.keyClicks(edit,full)
+        self.settings.values['generation_model']=full
+        self.dialog.reload_settings()
         self.dialog.prompt.setFocus();settle()
-        self.assertFalse(edit.hasFocus())
-        self.assertEqual(edit.cursorPosition(),0)
+        self.assertFalse(self.dialog.model.isEditable())
         self.assertEqual(self.dialog.model.currentText(),full)
         self.assertEqual(self.dialog.model.toolTip(),full)
-        self.assertEqual(edit.toolTip(),full)
         for width,height in [(1280,752),(1000,640),(540,460)]:
             self.dialog.resize(width,height);settle()
-            displayed=edit.display_text()
+            option=QtWidgets.QStyleOptionComboBox();self.dialog.model.initStyleOption(option)
+            field=self.dialog.model.style().subControlRect(QtWidgets.QStyle.ComplexControl.CC_ComboBox,option,
+                QtWidgets.QStyle.SubControl.SC_ComboBoxEditField,self.dialog.model)
+            displayed=self.dialog.model.fontMetrics().elidedText(full,QtCore.Qt.TextElideMode.ElideRight,field.width()-2)
             self.assertTrue(displayed.startswith('doubao-'),displayed)
             self.assertTrue(displayed.endswith(('…','...')),displayed)
             self.assertLess(len(displayed),len(full))
-            self.assertEqual(edit.text(),full)
+            self.assertEqual(self.dialog.model.currentText(),full)
             self.assertTrue(self.dialog.grab().save(str(EVIDENCE/f'ai-polish-model-{width}.png')))
         self.click(self.dialog.generate_button)
         self.assertEqual(self.client.requests[-1]['model'],full)

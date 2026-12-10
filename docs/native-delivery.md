@@ -1,5 +1,14 @@
 # 原生开发实施与交付记录
 
+## 2026-12-10 UI正式更新与侧栏修复
+
+- 用户明确「开始迭代」并追加图片/侧栏截图，沿用原生更新及合并上传授权。新版L5设置、全页图片处理、工作台与交互反馈已实体部署，风格文案、模型下拉、整行设置、分类中央小窗/局部灰块及动画销毁回调一并修复，见[验证记录](image-panel-feedback.md)。
+- 最终232项原生回归为231通过、1环境权限跳过，319.105秒，日志无AttributeError/RuntimeError；独立8项及逐用例强制GC的10项集成探针通过。前一轮231项中存在Qt槽异常的历史日志未冒称干净通过，已修复并重新全量验证。
+- 正常通过本应用IPC关闭后备份，再执行原生--update，不重跑迁移；56个程序/资源文件SHA-256与最终源码完全一致，安装器data_unchanged=true。正式数据/素材/加密设置字节保留，未读取Key明文或把预览草稿覆盖正式库。
+- 最终数据备份：%LOCALAPPDATA%/DraftBoxDesktop/Backups/pre-image-panel-update-20261210-174112；旧程序/报告：%LOCALAPPDATA%/Programs/DraftBox/native-backups/20261210T094113Z-update-6825abb4。程序、数据和三个入口原件均留有备份；不提交Git。
+- 原桌面入口已实际启动正式PID64964，窗口“草稿箱”、Qt6120QWindowIcon、AppID DraftBox.Native.Desktop，窗口图标与relaunch路径正确；功能预览同一data目录正常重开。三个入口的图标路径与AppID已核对，系统Shell提取的任务栏/开始菜单图标已目视确认为新标记；当前桌面快捷方式图标提取API未返回句柄，保留原属性，不把旧截图冒充本轮验证。
+- 全过程未接管桌面鼠标键盘；Windows隐藏原生后端24次带动画分类切换无独立窗口或异常，整行取色一致。未代做任务栏点击、中文输入法或真实收费出图验收。最终本机证据在output/image-panel-feedback/installed-verification.json及windows-sidebar-probe.json。
+
 日期：2026-12-08。依据已确认的`development-plan.md`，本轮正式实施已由用户“开始吧”授权；新增“复制文件夹路径”也已实现。
 
 ## 当前阶段

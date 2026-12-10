@@ -1,5 +1,6 @@
 """Shared 150ms interaction states for the native UI (QSS has no transitions)."""
 from PySide6 import QtCore, QtGui, QtWidgets
+from shiboken6 import isValid
 try:
     from .ui_baseline import token
 except ImportError:
@@ -26,7 +27,7 @@ class Motion(QtCore.QObject):
     """Interruptible CSS ease equivalent; 0=rest, 1=hover, 2=pressed."""
     def __init__(self,widget):
         super().__init__(widget)
-        self.widget=widget;self.value=0.;self.hovered=False;self.pressed=False
+        self.widget=widget;self.value=0.;self.hovered=False;self.pressed=False;self.disposed=False
         self.animation=QtCore.QVariantAnimation(self)
         self.animation.setDuration(int(token('dur-fast').removesuffix('ms')))
         ease=QtCore.QEasingCurve(QtCore.QEasingCurve.Type.BezierSpline)
@@ -35,24 +36,45 @@ class Motion(QtCore.QObject):
         self.animation.valueChanged.connect(self._changed)
         widget.setAttribute(QtCore.Qt.WidgetAttribute.WA_Hover)
         widget.installEventFilter(self)
+        widget.destroyed.connect(self.dispose)
         self.update_cursor()
 
+    @QtCore.Slot()
+    def dispose(self):
+        # Qt can emit owner.destroyed while cyclic GC has already cleared this
+        # Python wrapper's attributes. Its C++ children are being torn down too.
+        if getattr(self,'disposed',True):return
+        self.disposed=True
+        self.hovered=False;self.pressed=False
+        if isValid(self.animation):
+            self.animation.stop()
+            self.animation.valueChanged.disconnect(self._changed)
+        self.widget=None
+
     def update_cursor(self):
+        if self.widget is None or not isValid(self.widget):return
         self.widget.setCursor(QtCore.Qt.CursorShape.PointingHandCursor if self.widget.isEnabled() else QtCore.Qt.CursorShape.ForbiddenCursor)
 
+    @QtCore.Slot(object)
     def _changed(self,value):
-        self.value=float(value);self.widget.update()
+        self.value=float(value)
+        if self.widget is not None and isValid(self.widget):self.widget.update()
 
     def target(self,value):
+        if self.disposed or not isValid(self.widget):return
         self.animation.stop()
         self.animation.setStartValue(self.value);self.animation.setEndValue(float(value));self.animation.start()
 
     def press(self,down):
+        if self.disposed or self.widget is None or not isValid(self.widget):return
         self.pressed=down
         self.target(2 if down and self.widget.isEnabled() else 1 if self.hovered and self.widget.isEnabled() else 0)
 
     def eventFilter(self,watched,event):
         kind=event.type()
+        if kind==QtCore.QEvent.Type.DeferredDelete:
+            watched.removeEventFilter(self);self.dispose();return False
+        if self.disposed:return False
         if kind in (QtCore.QEvent.Type.Enter,QtCore.QEvent.Type.HoverEnter):
             self.hovered=True;self.target(1 if watched.isEnabled() else 0)
         elif kind in (QtCore.QEvent.Type.Leave,QtCore.QEvent.Type.HoverLeave):
@@ -100,13 +122,13 @@ class FeedbackButton(QtWidgets.QPushButton):
         self.setProperty('keyboardFocus',False);self.feedback.press(False)
         super().focusOutEvent(event)
 
-    def paint_button(self,painter,option,draw_label=True):
+    def paint_button(self,painter,option,draw_label=True,draw_feedback=True):
         option.state &= ~(QtWidgets.QStyle.StateFlag.State_MouseOver|QtWidgets.QStyle.StateFlag.State_Sunken)
         self.style().drawControl(QtWidgets.QStyle.ControlElement.CE_PushButtonBevel,option,painter,self)
         selected=self.isChecked() or self.objectName()=='selected' or (
             self.objectName()=='categoryName' and self.parentWidget() is not None
             and self.parentWidget().objectName()=='categoryActive')
-        self.feedback.paint(painter,selected=selected)
+        if draw_feedback:self.feedback.paint(painter,selected=selected)
         if draw_label:
             label=QtWidgets.QStyleOptionButton(option)
             label.rect=self.style().subElementRect(QtWidgets.QStyle.SubElement.SE_PushButtonContents,option,self)
@@ -128,11 +150,16 @@ class FeedbackFrame(QtWidgets.QFrame):
 
     def paintEvent(self,event):
         super().paintEvent(event)
-        painter=QtGui.QPainter(self);self.feedback.paint(painter,radius=12)
+        category=self.objectName() in ('categoryRow','categoryActive')
+        painter=QtGui.QPainter(self);self.feedback.paint(painter,radius=8 if category else 12,
+                                                       selected=self.objectName()=='categoryActive')
 
     def eventFilter(self,watched,event):
         if event.type()==QtCore.QEvent.Type.MouseButtonPress:self.feedback.press(True)
         elif event.type()==QtCore.QEvent.Type.MouseButtonRelease:self.feedback.press(False)
+        elif (event.type() in (QtCore.QEvent.Type.KeyPress,QtCore.QEvent.Type.KeyRelease)
+              and event.key() in (QtCore.Qt.Key.Key_Space,QtCore.Qt.Key.Key_Return,QtCore.Qt.Key.Key_Enter)):
+            self.feedback.press(event.type()==QtCore.QEvent.Type.KeyPress)
         return super().eventFilter(watched,event)
 
 
