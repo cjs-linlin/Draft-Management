@@ -91,7 +91,8 @@ class DetailPages(unittest.TestCase):
     def test_setting_cancel_returns_to_same_inflight_image(self):
         dialog = self.image_dialog()
         dialog.prompt.setPlainText('synthetic image prompt')
-        dialog.model.setCurrentText('synthetic-model-id')
+        self.window.settings_store.update({'generation_model': 'synthetic-model-id', 'refinement_model': ''})
+        dialog.reload_settings()
         dialog.generate_button.click()
         self.assertTrue(dialog.busy)
         operation = self.window._image_client.operations[-1]
@@ -116,7 +117,8 @@ class DetailPages(unittest.TestCase):
     def test_saving_settings_keeps_image_parameters_and_refreshes_configuration(self):
         dialog = self.image_dialog()
         self.generate(dialog)
-        dialog.model.setCurrentText('custom-image-model')
+        self.window.settings_store.update({'generation_model': 'custom-image-model', 'refinement_model': ''})
+        dialog.reload_settings()
         dialog.ratio.setCurrentIndex(dialog.ratio.findData('1:1'))
         dialog.prompt.setPlainText('keep this prompt')
         dialog.add_reference_mime(self.reference())

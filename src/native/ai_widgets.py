@@ -241,43 +241,6 @@ class _PromptEdit(QtWidgets.QTextEdit):
         self.dialog._paste_menu(self, event.globalPos())
 
 
-class _ModelEdit(QtWidgets.QLineEdit):
-    def __init__(self, dialog):
-        super().__init__()
-        self.dialog = dialog
-        self.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft)
-        self.textChanged.connect(self._sync_display)
-
-    def _sync_display(self,text):
-        self.setToolTip(text)
-        self.dialog.model.setToolTip(text)
-        if not self.hasFocus():self.setCursorPosition(0)
-        self.update()
-
-    def display_text(self):
-        return self.fontMetrics().elidedText(self.text(),QtCore.Qt.TextElideMode.ElideRight,max(0,self.contentsRect().width()-4))
-
-    def paintEvent(self,event):
-        if self.hasFocus():
-            return super().paintEvent(event)
-        # QLineEdit otherwise scrolls to the end after setCurrentText. Draw the
-        # idle label independently while keeping the actual editable value intact.
-        painter=QtGui.QPainter(self)
-        option=QtWidgets.QStyleOptionFrame()
-        self.initStyleOption(option)
-        self.style().drawPrimitive(QtWidgets.QStyle.PrimitiveElement.PE_PanelLineEdit,option,painter,self)
-        painter.setPen(self.palette().color(QtGui.QPalette.ColorRole.Text if self.isEnabled() else QtGui.QPalette.ColorRole.PlaceholderText))
-        painter.drawText(self.contentsRect().adjusted(2,0,-2,0),QtCore.Qt.AlignmentFlag.AlignLeft|QtCore.Qt.AlignmentFlag.AlignVCenter,self.display_text())
-
-    def focusOutEvent(self,event):
-        super().focusOutEvent(event)
-        self.setCursorPosition(0)
-        self.update()
-
-    def contextMenuEvent(self, event):
-        self.dialog._paste_menu(self, event.globalPos())
-
-
 class AIImageDialog(Modal):
     save_requested = QtCore.Signal(str, object, dict)
     settings_requested = QtCore.Signal(str)
@@ -436,9 +399,8 @@ class AIImageDialog(Modal):
         parameters = QtWidgets.QHBoxLayout()
         parameters.setSpacing(6)
         self.model = ComboBox()
-        self.model.setEditable(True)
-        self.model.setLineEdit(_ModelEdit(self))
         self.model.setAccessibleName('生成模型')
+        self.model._title_tooltip = TruncatedTooltip(self.model, self.model.currentText, 36)
         self.provider_selector = ComboBox()
         for key, label in PROVIDER_CHOICES:
             self.provider_selector.addItem(label, key)
@@ -492,6 +454,7 @@ class AIImageDialog(Modal):
         self.body.addWidget(self.tools)
         self.provider_selector.currentIndexChanged.connect(self._change_provider)
         self.model.currentTextChanged.connect(self._apply_model_limits)
+        self.model.currentTextChanged.connect(self.model._title_tooltip.update)
         self.ratio.currentIndexChanged.connect(self._refresh_actions)
         self._render_references()
 
@@ -508,6 +471,8 @@ class AIImageDialog(Modal):
         for entry in entries:
             key=entry['id']
             control=button(entry['name'],'aiChoice')
+            control.setProperty('styleName',entry['name'])
+            control.setAccessibleName(entry['name'])
             control.setMinimumWidth(0)
             control._title_tooltip=TruncatedTooltip(control,entry['name'],16)
             control.setEnabled(not self.busy)
@@ -531,7 +496,7 @@ class AIImageDialog(Modal):
         for i,key in enumerate(shown):
             control=self.style_buttons[key]
             # Elide long custom names without increasing panel minimum width.
-            control.setText(control.fontMetrics().elidedText(control.toolTip(),QtCore.Qt.TextElideMode.ElideRight,85))
+            control.setText(control.fontMetrics().elidedText(control.property('styleName'),QtCore.Qt.TextElideMode.ElideRight,85))
             self.styles_layout.addWidget(control,i//3,i%3)
             control.show()
         self.style_previous.setEnabled(start>0)
@@ -570,10 +535,14 @@ class AIImageDialog(Modal):
         choices = [self._settings.get('generation_model', ''), self._settings.get('refinement_model', '')]
         if self._provider_id != 'volcengine':
             choices += PROVIDER_MODELS[self._provider_id]
-        for value in dict.fromkeys(choices):
+        selected = self._default_model() if model is None else model
+        # A suspended image session can retain an ID removed from settings.
+        # Keep that complete ID selectable until the session ends.
+        for value in dict.fromkeys([*choices, selected]):
             if value:
                 self.model.addItem(value)
-        self.model.setCurrentText(self._default_model() if model is None else model)
+        self.model.setCurrentText(selected)
+        self.model._title_tooltip.update()
         index = self.ratio.findData(ratio if ratio is not None else self._settings.get('default_ratio', 'original'))
         self.ratio.setCurrentIndex(max(0, index))
         self._loading_models = False
@@ -1027,7 +996,7 @@ class AIImageDialog(Modal):
                 if kind == QtCore.QEvent.Type.Drop:
                     self.add_reference_mime(event.mimeData())
                 return True
-        elif kind == QtCore.QEvent.Type.ContextMenu and not isinstance(watched, (_PromptEdit, _ModelEdit)):
+        elif kind == QtCore.QEvent.Type.ContextMenu and not isinstance(watched, _PromptEdit):
             # QTextEdit dispatches context menus to its viewport first.
             self._paste_menu(self._text_editor(watched), event.globalPos())
             return True

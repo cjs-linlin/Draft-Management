@@ -40,6 +40,7 @@ QFrame#categoryActive {border:0;border-radius:8px;background:#EBEDF0;}
 QPushButton#categoryName {text-align:left;background:transparent;border:0;padding:7px 6px;}
 QFrame#categoryActive QPushButton#categoryName {color:#111827;font-weight:500;}
 QPushButton#newCategory {text-align:left;background:transparent;border:0;color:#6B7280;}
+QPushButton#sidebarSettings {text-align:left;background:transparent;border:0;color:#6B7280;padding:7px 12px;}
 QScrollArea {border:0;background:transparent;}
 QWidget#canvas,QWidget#categoriesCanvas,QWidget#tabsCanvas {background:transparent;}
 QLabel#heading {font-size:14px;font-weight:600;color:#111827;}

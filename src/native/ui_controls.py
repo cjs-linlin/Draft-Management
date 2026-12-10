@@ -281,6 +281,11 @@ class ComboBox(QtWidgets.QComboBox):
         option.state &= ~(QtWidgets.QStyle.StateFlag.State_MouseOver|QtWidgets.QStyle.StateFlag.State_Sunken)
         painter.drawComplexControl(QtWidgets.QStyle.ComplexControl.CC_ComboBox,option)
         self.feedback.paint(painter)
+        if not self.isEditable():
+            field=self.style().subControlRect(QtWidgets.QStyle.ComplexControl.CC_ComboBox,option,
+                                              QtWidgets.QStyle.SubControl.SC_ComboBoxEditField,self)
+            option.currentText=self.fontMetrics().elidedText(option.currentText,QtCore.Qt.TextElideMode.ElideRight,
+                                                             max(0,field.width()-2))
         painter.drawControl(QtWidgets.QStyle.ControlElement.CE_ComboBoxLabel,option)
         mode=QtGui.QIcon.Mode.Normal if self.isEnabled() else QtGui.QIcon.Mode.Disabled
         self._arrow.paint(painter,self.arrow_rect(),QtCore.Qt.AlignmentFlag.AlignCenter,mode)

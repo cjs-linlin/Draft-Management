@@ -136,7 +136,7 @@ class MultiProviderUI(unittest.TestCase):
         self.assertTrue(dialog.add_button.isVisible())
         self.assertEqual(AppSettings(self.store.data_dir).snapshot()['selected_provider'],'siliconflow')
 
-    def test_custom_models_are_editable_and_submitted_with_references(self):
+    def test_custom_models_from_settings_are_selected_and_submitted_with_references(self):
         dialog=self.image_dialog()
         # image_dialog configures its own synthetic Volcengine credential.
         self.keys['volcengine']='synthetic-ui-only-key'
@@ -149,8 +149,9 @@ class MultiProviderUI(unittest.TestCase):
         for provider,model in [('minimax','image-01-live'),('siliconflow','custom/image-next-v9'),
                                ('volcengine','ep-user-custom-v9')]:
             self.select(dialog.provider_selector,provider)
-            dialog.model.setFocus();dialog.model.lineEdit().selectAll()
-            QtTest.QTest.keyClicks(dialog.model.lineEdit(),model);settle()
+            self.window.settings_store.update({'generation_model': model, 'refinement_model': ''})
+            dialog.reload_settings();settle()
+            self.assertFalse(dialog.model.isEditable())
             self.assertEqual(dialog.model.currentText(),model)
             self.assertTrue(dialog.generate_button.isEnabled())
             self.assertTrue(dialog.ratio.isEnabled())
