@@ -22,6 +22,7 @@ try:
     from .ui_controls import COMBO_STYLE, NavigationButton
     from .interaction_feedback import FeedbackButton, FeedbackFrame, FeedbackMenu, FeedbackSlider, TruncatedTooltip
     from .window_chrome import TitleBar, WindowResizeFilter
+    from .thumbnails import ThumbnailManager, bucket_for
     from . import windows_integration as windows
 except ImportError:
     from storage import Storage
@@ -29,6 +30,7 @@ except ImportError:
     from ui_controls import COMBO_STYLE, NavigationButton
     from interaction_feedback import FeedbackButton, FeedbackFrame, FeedbackMenu, FeedbackSlider, TruncatedTooltip
     from window_chrome import TitleBar, WindowResizeFilter
+    from thumbnails import ThumbnailManager, bucket_for
     import windows_integration as windows
 
 
@@ -357,7 +359,7 @@ class TextCard(FeedbackFrame):
         self.setObjectName('textCard' if model else 'textEmpty')
         self.setMinimumWidth(0)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 8)
+        layout.setContentsMargins(12, 12, 12, 10)
         layout.setSpacing(3)
         self.editor = CardEditor(owner)
         self.editor.card = self
@@ -375,6 +377,17 @@ class TextCard(FeedbackFrame):
         self.action = None
         self.update_action()
         self.editor.textChanged.connect(self.changed)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.objectName() == 'textEmpty':
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            pen = QtGui.QPen(QtGui.QColor(token('placeholder-border')), 1.5)
+            pen.setStyle(QtCore.Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75), 12, 12)
 
     def mouseDoubleClickEvent(self, event):
         if self.model is not None:
@@ -430,6 +443,12 @@ class MediaAddButton(FeedbackButton):
         super().paintEvent(event)
         painter = QtGui.QPainter(self)
         if not self.isEnabled():painter.setOpacity(.45)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        pen = QtGui.QPen(QtGui.QColor(token('placeholder-border')), 1.5)
+        pen.setStyle(QtCore.Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(QtCore.Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(0.75, 0.75, -0.75, -0.75), 12, 12)
         painter.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
         icon('clipboard-paste').paint(painter, QtCore.QRect((self.width()-26)//2, self.height()//2-48, 26, 26))
         font = self.font()
@@ -453,6 +472,14 @@ class PreviewButton(FeedbackButton):
         self.image = QtGui.QPixmap()
         self.kind = 'document'
         self.extension = ''
+        self._scaled_key = None
+        self._scaled = None
+
+    def set_image(self, pixmap):
+        self.image = pixmap
+        self._scaled_key = None
+        self._scaled = None
+        self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -465,7 +492,11 @@ class PreviewButton(FeedbackButton):
         clip.addRect(QtCore.QRectF(0, self.height() / 2, self.width(), self.height() / 2))
         painter.setClipPath(clip)
         if not self.image.isNull():
-            scaled = self.image.scaled(self.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation)
+            key = (self.image.cacheKey(), self.width(), self.height())
+            if self._scaled_key != key or self._scaled is None:
+                self._scaled = self.image.scaled(self.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatioByExpanding, QtCore.Qt.TransformationMode.SmoothTransformation)
+                self._scaled_key = key
+            scaled = self._scaled
             painter.drawPixmap((self.width()-scaled.width())//2, (self.height()-scaled.height())//2, scaled)
         if self.kind == 'video':
             rect = QtCore.QRect((self.width()-40)//2, (self.height()-30)//2, 40, 30)
@@ -473,6 +504,9 @@ class PreviewButton(FeedbackButton):
             painter.setPen(QtCore.Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect, 7, 7)
             icon('play').paint(painter, QtCore.QRect(rect.center().x()-8, rect.center().y()-8, 16, 16))
+        elif self.image.isNull() and self.kind == 'image':
+            painter.setOpacity(painter.opacity() * .35)
+            icon('image').paint(painter, QtCore.QRect((self.width()-38)//2, self.height()//2-19, 38, 38))
         elif self.image.isNull():
             icon('file-code' if self.extension in ('md', 'txt') else 'file-text').paint(painter, QtCore.QRect((self.width()-38)//2, self.height()//2-32, 38, 38))
             font = self.font()
@@ -484,9 +518,11 @@ class PreviewButton(FeedbackButton):
 
 
 class MediaCard(FeedbackFrame):
-    def __init__(self, owner, page, model):
+    def __init__(self, owner, page, model, source=None):
         super().__init__(owner.media_section)
         self.owner, self.page, self.model = owner, page, model
+        self.source = source
+        self._requested_bucket = None
         self.setObjectName('mediaCard')
         self.setMinimumWidth(0)
         layout = QtWidgets.QVBoxLayout(self)
@@ -528,24 +564,18 @@ class MediaCard(FeedbackFrame):
         self.more.setMenu(menu)
         line.addWidget(self.more)
         layout.addWidget(footer)
-        path = owner.store.asset_path(model['id'])
+        path = source['path'] if source else None
         if model['kind'] == 'image':
-            reader = QtGui.QImageReader(str(path))
-            reader.setAutoTransform(True)
-            size = reader.size()
-            if size.isValid():
-                reader.setScaledSize(size.scaled(700, 700, QtCore.Qt.AspectRatioMode.KeepAspectRatio))
-            image = reader.read()
-            if not image.isNull():
-                self.preview.image = QtGui.QPixmap.fromImage(image)
+            pass  # Thumbnails are decoded off the GUI thread and requested in reflow().
         elif model['kind'] == 'video':
+            if path is None:
+                path = owner.store.asset_path(model['id'])
             reference = weakref.ref(self)
             def thumbnail(image):
                 card = reference()
                 if card is not None and image is not None:
                     try:
-                        card.preview.image = QtGui.QPixmap.fromImage(image)
-                        card.preview.update()
+                        card.preview.set_image(QtGui.QPixmap.fromImage(image))
                     except RuntimeError:
                         pass
             owner.thumbnails.request(path, thumbnail)
@@ -614,6 +644,9 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
         self.thumbnails = Thumbnailer(self)
+        cache_dir = getattr(store, 'thumbnail_cache_dir', None)
+        self.image_thumbs = ThumbnailManager(self, cache_dir=cache_dir)
+        self._thumb_generation = 0
         self.save_timer = QtCore.QTimer(self)
         self.save_timer.setSingleShot(True)
         self.save_timer.timeout.connect(self.save_now)
@@ -1117,9 +1150,9 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def select_page(self, page_id):
         QtGui.QGuiApplication.inputMethod().commit()
-        if not self.save_now():
-            return
         category = self.current_category()
+        if category['activePage'] == page_id:
+            return
         previous = category['activePage']
         category['activePage'] = page_id
         if not self.save_now():
@@ -1155,6 +1188,8 @@ class NativeWindow(QtWidgets.QMainWindow):
 
     def render_cards(self):
         self.thumbnails.stop()
+        self._thumb_generation += 1
+        self.image_thumbs.begin_generation(self._thumb_generation)
         for card in self.text_cards:
             self.text_grid.removeWidget(card)
             card.hide()
@@ -1192,7 +1227,15 @@ class NativeWindow(QtWidgets.QMainWindow):
         cards.append(empty)
         self.text_cards = cards
         self._text_card_cache[page['id']] = cards
-        self.media_cards = [MediaCard(self, page, item) for item in page['media']]
+        media = page['media']
+        image_ids = [item['id'] for item in media if item.get('kind') == 'image']
+        sources = {}
+        if image_ids and hasattr(self.store, 'thumbnail_sources'):
+            try:
+                sources = self.store.thumbnail_sources(image_ids)
+            except Exception:
+                sources = {}
+        self.media_cards = [MediaCard(self, page, item, sources.get(item['id'])) for item in media]
         self.reflow()
         if focus_empty:
             def focus_input():
@@ -1250,9 +1293,8 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.toolbar_layout.activate()
         self.main_layout.activate()
         available = max(1, self.scroll.viewport().width())
-        self.text_columns = max(1, min(4, (available + 12) // 232))
-        self.media_columns = max(1, min(5, (available + 12) // 187))
-        self.grid_columns = self.media_columns
+        self.grid_columns = max(1, min(5, (available + 16) // 186))
+        self.text_columns = self.media_columns = self.grid_columns
         capacity = 2 * self.text_columns - 1
         page_id = self.current_page()['id']
         overflow = len(self.text_cards) > 2 * self.text_columns
@@ -1268,31 +1310,66 @@ class NativeWindow(QtWidgets.QMainWindow):
         visible_text = self.text_cards if expanded or not overflow else self.text_cards[:capacity] + self.text_cards[-1:]
         for card in self.text_cards:
             card.setVisible(card in visible_text)
-        self._place_grid(self.text_grid, visible_text, self.text_columns, available, True)
-        self._place_grid(self.media_grid, self.media_cards + [self.media_paste], self.media_columns, available, False)
+        self._place_grid(self.text_grid, visible_text, self.text_columns, available)
+        self._place_grid(self.media_grid, self.media_cards + [self.media_paste], self.media_columns, available)
         self.grid.activate()
         self.canvas.setMinimumHeight(self.grid.minimumSize().height())
         self.canvas.updateGeometry()
+        self._request_media_thumbnails(available)
+
+    def _request_media_thumbnails(self, available):
+        if not self._ready_layout:
+            return
+        gap = 16
+        columns = max(1, self.media_columns)
+        unit = max(1, (available - gap * (columns - 1)) // columns)
+        try:
+            dpr = float(self.devicePixelRatioF())
+        except Exception:
+            dpr = 1.0
+        bucket = bucket_for(round(unit * max(1.0, dpr)))
+        generation = self._thumb_generation
+        for card in self.media_cards:
+            if card.model.get('kind') != 'image' or card.source is None:
+                continue
+            if not card.preview.image.isNull() or card._requested_bucket == bucket:
+                continue
+            card._requested_bucket = bucket
+            reference = weakref.ref(card)
+            def delivered(pixmap, reference=reference, generation=generation):
+                target = reference()
+                if target is None:
+                    return
+                if generation != self._thumb_generation:
+                    return
+                try:
+                    target.preview.set_image(pixmap)
+                except RuntimeError:
+                    pass
+            self.image_thumbs.request(generation=generation, source=card.source, bucket=bucket, callback=delivered)
 
     @staticmethod
-    def _place_grid(grid, cards, columns, available, text):
+    def _place_grid(grid, cards, columns, available):
         while grid.count():
             grid.takeAt(0)
         for i in range(5):
             grid.setColumnMinimumWidth(i, 0)
             grid.setColumnStretch(i, 0)
-        gap = 12 if text else 16
+        gap = 16
         unit = max(1, (available - gap * (columns - 1)) // columns)
         grid.setSpacing(gap)
-        height = 128 if text else round(unit * 3 / 4) + 46
+        grid.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
+        height = round(unit * 3 / 4) + 46
         for i in range(columns):
             grid.setColumnMinimumWidth(i, unit)
-            grid.setColumnStretch(i, 1)
+            grid.setColumnStretch(i, 0)
         for i, card in enumerate(cards):
             card.setFixedSize(unit, height)
             grid.addWidget(card, i // columns, i % columns, QtCore.Qt.AlignmentFlag.AlignLeft)
         rows = (len(cards) + columns - 1) // columns
-        grid.parentWidget().setFixedHeight(rows * height + max(0, rows - 1) * gap)
+        section = grid.parentWidget()
+        section.setFixedWidth(columns * unit + max(0, columns - 1) * gap)
+        section.setFixedHeight(rows * height + max(0, rows - 1) * gap)
         grid.activate()
 
     def choose_files(self):
@@ -2043,6 +2120,7 @@ class NativeWindow(QtWidgets.QMainWindow):
             self.notify('正在保存…')
             return
         self.thumbnails.stop()
+        self.image_thumbs.shutdown()
         for dialog in list(self._dialogs):
             dialog.reject()
         if self._image_client is not None:

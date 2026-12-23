@@ -75,7 +75,7 @@ class NativeUIFlow(unittest.TestCase):
             for _ in range(5):APP.processEvents()
             cards=self.window.text_cards[:2]+self.window.media_cards
             if width>=1150:
-                self.assertEqual(self.window.text_columns,4)
+                self.assertEqual(self.window.text_columns,5)
                 self.assertEqual(self.window.media_columns,5)
                 text_bottom=self.window.text_section.mapTo(self.window.canvas,QtCore.QPoint(0,self.window.text_section.height())).y()
                 media_top=self.window.media_section.mapTo(self.window.canvas,QtCore.QPoint()).y()

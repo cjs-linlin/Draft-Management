@@ -1,2 +1,12 @@
 /* 已确认的草稿箱 Pen S1：沿用原字体回退，其他变量继承母版。 */
-:root { --font-sans: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; }
+:root {
+  --font-sans: "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* 主工作台卡片层次（2026-12-23 用户确认）：工作区浅灰、卡片纯白、边框/悬停/预览/占位。 */
+  --workbench-bg: #F3F4F6;
+  --card-border: #D8DCE3;
+  --card-border-hover: #8C95A6;
+  --preview-bg: #F8F9FB;
+  --card-divider: #ECEEF2;
+  --placeholder-bg: #F8FAFC;
+  --placeholder-border: #C5CBD6;
+}

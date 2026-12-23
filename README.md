@@ -1,5 +1,9 @@
 # 草稿箱
 
+## 主工作台卡片 UI 优化（2026-12-23）
+
+文字区与素材区统一为相同网格列数（宽屏均 5 列、窄屏同步降列），文字卡与素材卡同宽同高、上下对齐；文字卡保留多行正文预览与放大按钮。工作区背景 `#F3F4F6`、内容卡片纯白 + `1px solid #D8DCE3` 边框（hover `#8C95A6`），图片预览区 `#F8F9FB` 并带 `#ECEEF2` 分割线，新建占位卡为 `1.5px dashed #C5CBD6` + `#F8FAFC`。配色全部登记为 `theme-override.css` Token。实现与验证见[卡片 UI 记录](docs/workbench-cards-ui.md)。
+
 ## 自定义文生图与通用文本 AI（2026-12-23）
 
 数据保存目录已固定为 `E:\AI-Workspace\Projects\草稿箱\草稿箱数据`（旧目录保留作只读备份，`.gitignore` 已忽略）。图片处理面板新增「文生图」Tab 与素材区「AI 生图」入口，接入自定义 OpenAI 兼容文生图渠道（BASE_URL / 模型自填透传）；设置页新增通用「文本 AI / 提示词模型（OpenAI 兼容）」分组（允许 http 内网地址、API Key 可留空），面板「AI 生成提示词」按钮结合所选风格预设扩写提示词或提炼当前页 `文字.txt`。实现与验证见[文生图与文本 AI 记录](docs/text-to-image-text-ai.md)。

@@ -278,9 +278,10 @@ class Storage:
         self._closed = False
         self._assets_dir = self.data_dir / "assets"
         self._cache_dir = self.data_dir / "open-cache"
+        self._thumbs_dir = self.data_dir / "thumbs"
         self._staging_dir = self.data_dir / "staging"
         self._recovery_dir = self.data_dir / "recovery"
-        for folder in (self._assets_dir, self._cache_dir, self._staging_dir):
+        for folder in (self._assets_dir, self._cache_dir, self._thumbs_dir, self._staging_dir):
             _no_links(folder)
             folder.mkdir(exist_ok=True)
         db_path = self.data_dir / "draftbox.sqlite3"
@@ -355,6 +356,43 @@ class Storage:
         path = self._assets_dir / sha[:2] / (sha + ".bin")
         _no_links(path)
         return path
+
+    @property
+    def thumbnail_cache_dir(self):
+        with self._lock:
+            self._check()
+        return self._thumbs_dir
+
+    def thumbnail_sources(self, media_ids):
+        """Batch lookup of asset paths and stat signatures for thumbnail decodes.
+
+        Read-only, no hashing; missing or mismatched assets are simply omitted.
+        """
+        if not isinstance(media_ids, (list, tuple, set)):
+            raise ValidationError("素材列表无效")
+        unique = [item for item in dict.fromkeys(media_ids) if isinstance(item, str) and item]
+        if not unique:
+            return {}
+        if len(unique) > 5000:
+            raise ValidationError("素材列表过大")
+        with self._lock:
+            self._check()
+            placeholders = ",".join("?" * len(unique))
+            rows = self._db.execute(
+                f"SELECT id,sha256,size FROM assets WHERE id IN ({placeholders})",
+                unique).fetchall()
+        result = {}
+        for media_id, sha, size in rows:
+            try:
+                path = self._asset(sha)
+                info = path.lstat()
+            except (OSError, StorageError):
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                continue
+            result[media_id] = {"sha256": sha, "size": size,
+                                "mtime_ns": info.st_mtime_ns, "path": path}
+        return result
 
     def _snapshot(self):
         with self._lock:

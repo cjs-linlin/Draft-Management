@@ -49,12 +49,12 @@ class WorkbenchIteration(unittest.TestCase):
         self.assertEqual(self.window.text_cards[-1].editor.toPlainText(), '')
         self.assertEqual(self.window.text_cards[-1].editor.placeholderText(), '输入或粘贴文字…')
         self.window.grab().save(str(EVIDENCE / 'empty-1440.png'))
-        self.seed_text(8)
+        self.seed_text(11)
         before = deepcopy(self.window.current_page()['text'])
-        self.assertEqual(self.window.text_columns, 4)
-        self.assertEqual(sum(card.isVisible() for card in self.window.text_cards), 8)
+        self.assertEqual(self.window.text_columns, 5)
+        self.assertEqual(sum(card.isVisible() for card in self.window.text_cards), 10)
         self.assertTrue(self.window.text_cards[-1].isVisible())
-        self.assertFalse(self.window.text_cards[7].isVisible())
+        self.assertFalse(self.window.text_cards[9].isVisible())
         self.window.grab().save(str(EVIDENCE / 'folded-1440.png'))
         QtTest.QTest.mouseClick(self.window.text_toggle, QtCore.Qt.MouseButton.LeftButton)
         settle()
@@ -65,7 +65,7 @@ class WorkbenchIteration(unittest.TestCase):
         self.assertEqual(self.store.state['categories'][0]['pages'][0]['text'], before)
 
     def test_folded_new_note_auto_expands_and_keeps_input_undo(self):
-        for count in (7, 8, 20):
+        for count in (10, 11, 20):
             self.seed_text(count)
             editor = self.window.text_cards[-1].editor
             editor.setFocus()
@@ -141,8 +141,9 @@ class WorkbenchIteration(unittest.TestCase):
             self.assertEqual(len(self.window.media_cards), 30)
             self.assertFalse(self.window.canvas.findChildren(QtWidgets.QScrollArea))
             if width == 1440:
-                self.assertEqual((self.window.text_columns, self.window.media_columns), (4, 5))
-                self.assertEqual(self.window.text_cards[0].height(), 128)
+                self.assertEqual((self.window.text_columns, self.window.media_columns), (5, 5))
+                self.assertEqual(self.window.text_cards[0].width(), self.window.media_cards[0].width())
+                self.assertEqual(self.window.text_cards[0].height(), self.window.media_cards[0].height())
             toolbar_y = self.window.toolbar.mapTo(self.window, QtCore.QPoint()).y()
             self.window.scroll.verticalScrollBar().setValue(self.window.scroll.verticalScrollBar().maximum())
             for _ in range(5):
@@ -181,7 +182,7 @@ class WorkbenchIteration(unittest.TestCase):
         before = deepcopy(self.window.state)
         editor = self.window.text_cards[-1].editor
         next_page = self.window.current_category()['pages'][1]['id']
-        with patch.object(self.window, 'save_now', side_effect=[True, False]):
+        with patch.object(self.window, 'save_now', side_effect=[False]):
             self.window.select_page(next_page)
         self.assertEqual(self.window.state, before)
         self.assertIs(self.window.text_cards[-1].editor, editor)

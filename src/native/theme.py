@@ -14,14 +14,15 @@ TOKENS = {
 
 STYLE = '''
 QWidget {font-family:"Noto Sans SC","Microsoft YaHei UI","Microsoft YaHei";font-size:14px;color:#111827;}
-QMainWindow,QWidget#main,QWidget#pageView {background:#F5F6F8;}
+QMainWindow,QWidget#main,QWidget#pageView {background:@workbench-bg;}
 QFrame#appTitleBar {background:white;border:0;}
 QLabel#appCaption {font-size:14px;font-weight:600;color:#111827;}
 QPushButton#windowControl,QPushButton#windowClose {background:transparent;border:0;border-radius:8px;padding:0;min-height:0;}
 QPushButton#windowControl:hover {background:#F3F4F6;}
 QPushButton#windowClose:hover {background:#FEE2E2;}
 QPushButton#windowControl:focus,QPushButton#windowClose:focus {border:1px solid #9CA3AF;}
-QWidget#sidebar,QFrame#workspace,QFrame#pagePanel {background:white;border:0;border-radius:16px;}
+QWidget#sidebar,QFrame#pagePanel {background:white;border:0;border-radius:16px;}
+QFrame#workspace {background:@workbench-bg;border:0;border-radius:16px;}
 QPushButton {background:white;border:1px solid rgba(0,0,0,28);border-radius:8px;padding:7px 12px;min-height:20px;}
 QPushButton:hover {background:#F3F4F6;}
 QPushButton:focus {border-color:#9CA3AF;}
@@ -48,14 +49,15 @@ QLabel#muted {color:#6B7280;font-size:12px;}
 QPushButton#minor {border:0;background:transparent;color:#6B7280;padding:4px 6px;min-height:20px;font-size:12px;}
 QPushButton#toolbarAction {border:0;background:transparent;color:#111827;padding:7px 8px;font-size:14px;}
 QPushButton#primary {font-weight:500;}
-QFrame#textCard,QFrame#mediaCard {border:1px solid rgba(0,0,0,15);border-radius:12px;background:white;}
-QFrame#textEmpty {border:1px dashed rgba(0,0,0,28);border-radius:12px;background:#F3F4F6;}
+QFrame#textCard,QFrame#mediaCard {border:1px solid @card-border;border-radius:12px;background:@bg-island;}
+QFrame#textCard:hover,QFrame#mediaCard:hover {border-color:@card-border-hover;}
+QFrame#textEmpty {border:0;border-radius:12px;background:@placeholder-bg;}
 QTextEdit#cardEditor {border:0;background:transparent;padding:0;color:#111827;selection-background-color:#DDE0E4;selection-color:#111827;}
 QTextEdit#cardEditor:focus {border:0;}
-QPushButton#paste {background:#F3F4F6;border:1px dashed rgba(0,0,0,28);border-radius:12px;color:#6B7280;}
+QPushButton#paste {background:@placeholder-bg;border:0;border-radius:12px;color:#6B7280;}
 QPushButton#inlinePaste {font-size:12px;padding:0 4px;min-height:16px;border:0;background:transparent;color:#6B7280;}
-QPushButton#preview {background:#F3F4F6;border:0;border-radius:11px 11px 0 0;padding:0;min-height:0;}
-QWidget#assetFooter {background:white;border:0;border-top:1px solid rgba(0,0,0,10);border-radius:0 0 11px 11px;}
+QPushButton#preview {background:@preview-bg;border:0;border-radius:11px 11px 0 0;padding:0;min-height:0;}
+QWidget#assetFooter {background:@bg-island;border:0;border-top:1px solid @card-divider;border-radius:0 0 11px 11px;}
 QLineEdit#assetName {background:transparent;border:1px solid transparent;border-radius:4px;padding:3px 2px;font-size:12px;color:#374151;}
 QLineEdit#assetName:focus {background:#F3F4F6;border-color:#9CA3AF;}
 QLineEdit,QTextEdit,QPlainTextEdit {selection-background-color:#DDE0E4;selection-color:#111827;}

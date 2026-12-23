@@ -6,6 +6,10 @@
 
 ## 项目约定
 
+- desktop-ui-007（2026-12-23）：主工作台文字/素材统一 5 列网格（窄屏同步降列），同宽同高（`round(unit*3/4)+46`）、上下列对齐；工作区底色 #F3F4F6，卡片纯白 + `1px #D8DCE3` 边框、hover `#8C95A6`，图片预览底 `#F8F9FB`、底栏分割线 `#ECEEF2`，占位新建卡 `1.5px dashed #C5CBD6` + `#F8FAFC`。配色必须走 `theme-override.css` Token（新增后同步 `theme-spec.json` 摘要），禁止硬编码；1.5px 虚线由 `TextCard`/`MediaAddButton` 自绘。证据 docs/workbench-cards-ui.md。
+
+- desktop-ui-006（2026-12-23）：图片缩略图异步化，切页秒出占位。禁止在 GUI 线程同步解码原图；`thumbnails.py::ThumbnailManager` 用独立 QThreadPool 按桶尺寸后台缩放解码，内存 LRU（180 张/64MB）+ 磁盘缓存 `<data_dir>/thumbs/`（不入 `草稿箱数据/`），代次号取消防串图；`MediaCard` 构造零 IO；`select_page()` 单次保存且同页零写入。新增模块需在 `build/install-native.py` REQUIRED 登记；证据 docs/page-switch-thumbnails.md。
+
 - desktop-text-ai-001（2026-12-23）：图片处理面板新增「文生图」Tab 与素材区「AI 生图」入口，接入自定义 OpenAI 兼容渠道 `openai_compat`（BASE_URL 自动补 `/images/generations`，模型自填透传，比例映射固定尺寸，生成后自动入库并同步到当前页 `素材/`）。文本辅助为通用 OpenAI 兼容 `text_ai` 配置（v4；DPAPI 独立熵；URL 允许 http/https；`/chat/completions` 自动归一；Key 可留空且留空不带 `Authorization`）；提示词按钮与所选风格预设联动，空提示词读当前页 `文字.txt`（缺则回退文字卡片），不自动出图。测试禁止真实 Key/付费接口；证据 docs/text-to-image-text-ai.md。
 
 - 本机草稿箱固定数据目录（2026-12-23）：`E:\AI-Workspace\Projects\草稿箱\草稿箱数据`。绑定指向该目录，目录下 `草稿箱文件/{NN-分类}/第N页/{文字.txt, 素材/}` 是同步镜像；查找素材或页面文字直接读这里（个人数据不入 Git，`.gitignore` 已忽略 `草稿箱数据/`）。旧目录 `D:\AAA-cjs\Obsidian\06-工具\草稿箱\草稿箱数据` 仅保留作只读备份，不再绑定。
