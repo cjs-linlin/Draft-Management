@@ -14,6 +14,7 @@ from functools import wraps
 import io
 import json
 import math
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -150,6 +151,14 @@ def safe_name(value: str) -> str:
     return "_" + name if _RESERVED.match(name) else name
 
 
+def asset_extension(name: str, mime_type: str) -> str:
+    suffix = Path(name).suffix.lstrip(".").lower()
+    if re.fullmatch(r"[a-z0-9]{1,16}", suffix):
+        return suffix
+    candidate = (mimetypes.guess_extension(mime_type) or "").lstrip(".")
+    return candidate if re.fullmatch(r"[a-zA-Z0-9]{1,16}", candidate) else "bin"
+
+
 def _linked(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -275,6 +284,7 @@ class Storage:
         self._folder_lock = threading.RLock()
         self._pins = {}
         self._verified_assets = {}
+        self._material_skip_cache = {}
         self._closed = False
         self._assets_dir = self.data_dir / "assets"
         self._cache_dir = self.data_dir / "open-cache"
@@ -430,7 +440,11 @@ class Storage:
             target = self._asset(digest)
             target.parent.mkdir(exist_ok=True)
             if target.exists():
-                if _digest(target) != (digest, size):
+                info = target.stat()
+                signature = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
+                if (info.st_size != size
+                        or (self._verified_assets.get((digest, size)) != signature
+                            and _digest(target) != (digest, size))):
                     raise StorageError("已有素材损坏，已停止保存")
             else:
                 os.replace(temporary, target)
@@ -682,6 +696,374 @@ class Storage:
             self._commit(state, {key: records[key] for key in cards})
             return {"state": self.state, "revision": self.revision, "media_id": card["id"],
                     "storage_epoch": self.storage_epoch}
+
+    @staticmethod
+    def _page_location(state, category_id, page_id):
+        for ci, category in enumerate(state["categories"]):
+            if category["id"] == category_id:
+                for pi, page in enumerate(category["pages"]):
+                    if page["id"] == page_id:
+                        return ci, pi, category, page
+        raise ValidationError("目标页面不存在")
+
+    def _asset_records(self, media_ids):
+        ids = [media_id for media_id in media_ids if isinstance(media_id, str)]
+        if not ids:
+            return {}
+        with self._lock:
+            self._check()
+            placeholders = ",".join("?" * len(ids))
+            rows = self._db.execute(
+                f"SELECT id,sha256,size FROM assets WHERE id IN ({placeholders})", ids).fetchall()
+        return {row[0]: {"sha256": row[1], "size": row[2]} for row in rows}
+
+    def _page_records(self, page):
+        return self._asset_records([card.get("id") for card in page.get("media", [])])
+
+    def absorb_page_media(self, category_id, page_id):
+        """Import unregistered files dropped into the current page's 素材 folder.
+
+        Scanning, metadata comparison and new-file hashing run without holding
+        the save lock; only the final state mutation is transactional. Files
+        already on their registered canonical paths and unchanged duplicate
+        files identified by cached size/mtime skip content hashing. When no new
+        file exists the method returns without writing SQLite or mirroring.
+        """
+        with self._lock:
+            self._check()
+            if self._binding is None:
+                raise StorageError("请先设置保存目录")
+            binding = deepcopy(self._binding)
+            category_index = page_index = None
+            category_name = None
+            page_media = None
+            for ci, category in enumerate(self._state["categories"]):
+                if category["id"] == category_id:
+                    for pi, candidate_page in enumerate(category["pages"]):
+                        if candidate_page["id"] == page_id:
+                            category_index, page_index = ci, pi
+                            category_name = category["name"]
+                            page_media = deepcopy(candidate_page.get("media", []))
+            if page_media is None:
+                raise ValidationError("目标页面不存在")
+        base_rel = f"{category_index + 1:02d}-" + safe_name(category_name) + f"/第{page_index + 1}页"
+        with self._folder_lock:
+            root, manifest = self._bound_root(binding, check_paths=False)
+            manifest_revision = manifest.get("revision")
+        material_dir = root / Path(base_rel) / "素材"
+        if not material_dir.exists():
+            return {"added": [], "skipped": [], "revision": self.revision,
+                    "synced_revision": manifest_revision}
+        if _linked(material_dir) or not material_dir.is_dir():
+            raise StorageError("素材目录无效")
+        desired_cards = {}
+        for index, card in enumerate(page_media):
+            filename = (f"{index + 1:02d}-" + safe_name(card["title"])[:82] + "."
+                        + safe_name(card["ext"])[:16])
+            desired_cards[(base_rel + "/素材/" + filename).casefold()] = card
+        page_records = self._asset_records([card.get("id") for card in page_media])
+        existing_hashes = {
+            (page_records[card["id"]]["sha256"], page_records[card["id"]]["size"])
+            for card in page_media if card.get("id") in page_records}
+        candidates, skipped = [], []
+        for path in sorted(material_dir.iterdir(), key=lambda item: item.name.casefold()):
+            name = path.name
+            if name.startswith("."):
+                continue
+            try:
+                if _linked(path):
+                    continue
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            relative_key = (base_rel + "/素材/" + name).casefold()
+            if relative_key in desired_cards:
+                # Canonical mirror path is already registered; unchanged size
+                # metadata confirms it without opening or hashing the file.
+                expected = desired_cards[relative_key].get("size")
+                if info.st_size != expected:
+                    raise StorageError("已登记素材文件大小与记录不一致：" + name)
+                skipped.append(name)
+                continue
+            cache_key = os.path.normcase(os.path.abspath(str(path)))
+            signature = (info.st_size, info.st_mtime_ns)
+            if self._material_skip_cache.get(cache_key) == signature:
+                skipped.append(name)
+                continue
+            if info.st_size > MAX_ASSET_BYTES:
+                raise ValidationError("素材文件过大：" + name)
+            mime_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+            kind = ("image" if mime_type.startswith("image/") else
+                    "video" if mime_type.startswith("video/") else "document")
+            ext = asset_extension(name, mime_type)
+            record = self._ingest(path, info.st_size)
+            digest_key = (record["sha256"], record["size"])
+            if digest_key in existing_hashes:
+                self._material_skip_cache[cache_key] = signature
+                skipped.append(name)
+                continue
+            existing_hashes.add(digest_key)
+            self._material_skip_cache.pop(cache_key, None)
+            candidates.append({"source": path, "name": name, "signature": signature,
+                               "record": record, "mime_type": mime_type, "kind": kind,
+                               "ext": ext, "title": Path(name).stem.strip()})
+        if not candidates:
+            return {"added": [], "skipped": skipped, "revision": self.revision,
+                    "synced_revision": manifest_revision}
+        added_cards, new_records = [], {}
+        use_incremental = False
+        with self._save_lock:
+            with self._lock:
+                self._check()
+                if self._binding != binding:
+                    raise StorageError("保存目录已变化，请重试")
+                state = deepcopy(self._state)
+                pre_revision = self._revision
+            category_index, page_index, category, page = self._page_location(state, category_id, page_id)
+            base_rel = f"{category_index + 1:02d}-" + safe_name(category["name"]) + f"/第{page_index + 1}页"
+            page_records = self._page_records(page)
+            existing_hashes = {
+                (page_records[card["id"]]["sha256"], page_records[card["id"]]["size"])
+                for card in page.get("media", []) if card["id"] in page_records}
+            for candidate in candidates:
+                source = candidate["source"]
+                try:
+                    if _linked(source):
+                        continue
+                    info = source.lstat()
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if (info.st_size, info.st_mtime_ns) != candidate["signature"]:
+                    raise StorageError("素材文件在刷新期间发生变化，请重试：" + candidate["name"])
+                record = candidate["record"]
+                digest_key = (record["sha256"], record["size"])
+                if digest_key in existing_hashes:
+                    self._material_skip_cache[os.path.normcase(os.path.abspath(str(source)))] = candidate["signature"]
+                    skipped.append(candidate["name"])
+                    continue
+                title = candidate["title"]
+                if not title:
+                    label = {"image": "图片", "video": "视频", "document": "文档"}[candidate["kind"]]
+                    title = label + " " + str(len(page["media"]) + 1)
+                card = {"id": str(uuid.uuid4()), "name": candidate["name"], "title": title,
+                        "kind": candidate["kind"], "type": candidate["mime_type"],
+                        "ext": candidate["ext"], "size": record["size"],
+                        "created": int(datetime.now(timezone.utc).timestamp() * 1000)}
+                page["media"].append(card)
+                existing_hashes.add(digest_key)
+                new_records[card["id"]] = record
+                index = len(page["media"]) - 1
+                canonical_rel = (base_rel + "/素材/" + f"{index + 1:02d}-"
+                                 + safe_name(title)[:82] + "." + safe_name(candidate["ext"])[:16])
+                added_cards.append({"card": card, "source": source,
+                                    "relative": canonical_rel, "record": record})
+            if not added_cards:
+                return {"added": [], "skipped": skipped, "revision": self.revision,
+                        "synced_revision": manifest_revision}
+            with self._folder_lock:
+                root, manifest = self._bound_root(binding, check_paths=False)
+                old_files = list(manifest.get("files", []))
+                manifest_revision = manifest.get("revision")
+            use_incremental = manifest_revision == pre_revision
+            managed_before = {str(relative).casefold() for relative in old_files}
+            source_norm = {os.path.normcase(os.path.abspath(str(item["source"])))
+                           for item in added_cards}
+            for item in added_cards:
+                target = root / Path(item["relative"])
+                if target.exists():
+                    if item["relative"].casefold() in managed_before:
+                        continue
+                    if os.path.normcase(os.path.abspath(str(target))) in source_norm:
+                        continue
+                    raise StorageError("目标素材文件路径已被占用，未导入：" + item["relative"])
+            cards_map = validate_state(state)
+            with self._lock:
+                self._check()
+                all_records = {row[0]: {"sha256": row[1], "size": row[2]}
+                               for row in self._db.execute("SELECT id,sha256,size FROM assets")}
+            for media_id, record in new_records.items():
+                all_records[media_id] = record
+            live_ids = set(cards_map)
+            records_live = {media_id: all_records[media_id] for media_id in live_ids}
+            page_cards = {card["id"]: cards_map[card["id"]] for card in page["media"]}
+            self._verify_assets(page_cards, records_live, force_hash=False)
+            self._commit(state, records_live)
+            commit_revision = self.revision
+
+        moved = []
+        added_info = []
+        try:
+            with self._folder_lock:
+                root, manifest = self._bound_root(binding, check_paths=False)
+                directories = set(manifest.get("directories", []))
+                directories.update(_prefixes(manifest.get("files", [])))
+                directories.add(base_rel)
+                directories.add(base_rel + "/素材")
+                self._write_manifest(root, binding["rootId"], manifest.get("files", []),
+                                     directories, manifest.get("revision"), manifest.get("pending"))
+            target_norm = {os.path.normcase(os.path.abspath(str(root / Path(item["relative"]))))
+                           for item in added_cards}
+            for item in added_cards:
+                source = item["source"]
+                if os.path.normcase(os.path.abspath(str(source))) in target_norm:
+                    temporary = source.with_name(".draftbox-adopt-" + uuid.uuid4().hex + ".tmp")
+                    os.replace(source, temporary)
+                    moved.append((source, temporary, item))
+            sync_result = None
+            if use_incremental:
+                sync_result = self._sync_incremental_page(
+                    binding, base_rel, added_cards, commit_revision)
+            if sync_result is None:
+                sync_result = self.sync()
+            moved_by_source = {os.path.normcase(os.path.abspath(str(source))): temporary
+                               for source, temporary, _ in moved}
+            for item in added_cards:
+                target = root / Path(item["relative"])
+                expected = (item["record"]["sha256"], item["record"]["size"])
+                if not target.is_file() or _digest(target) != expected:
+                    raise StorageError("素材同步校验失败：" + str(target))
+            for item in added_cards:
+                source = item["source"]
+                target = root / Path(item["relative"])
+                key = os.path.normcase(os.path.abspath(str(source)))
+                temporary = moved_by_source.get(key)
+                if temporary is not None:
+                    try:
+                        temporary.unlink()
+                    except OSError:
+                        pass
+                elif os.path.normcase(os.path.abspath(str(target))) != key:
+                    try:
+                        if (source.is_file() and not _linked(source)
+                                and _digest(source) == (item["record"]["sha256"], item["record"]["size"])):
+                            source.unlink()
+                    except OSError:
+                        pass
+                added_info.append({
+                    "media_id": item["card"]["id"], "title": item["card"]["title"],
+                    "name": item["card"]["name"], "kind": item["card"]["kind"],
+                    "size": item["card"]["size"], "ext": item["card"]["ext"],
+                    "type": item["card"]["type"], "source_path": str(source),
+                    "mirrored_path": str(target),
+                })
+            return {"added": added_info, "skipped": skipped, "revision": self.revision,
+                    "synced_revision": sync_result.get("synced_revision", sync_result.get("revision")),
+                    "incremental": bool(sync_result.get("incremental"))}
+        except Exception:
+            for source, temporary, _ in moved:
+                try:
+                    if temporary.exists() and not source.exists():
+                        os.replace(temporary, source)
+                except OSError:
+                    pass
+            raise
+
+    def _sync_incremental_page(self, binding, base_rel, added_cards, expected_revision):
+        """Mirror only the refreshed page, its index and manifest changes.
+
+        Uses a fresh snapshot; if another write advanced the revision in the
+        meantime returns None so the caller can fall back to a full sync.
+        """
+        with self._sync_lock, self._asset_io_lock:
+            state, revision, current_binding, records = self._snapshot()
+            if current_binding != binding or revision != expected_revision:
+                return None
+            validate_state(state)
+            files, index = self._disk_snapshot(state, binding, records)
+            page_prefix = base_rel + "/"
+            page_prefix_cf = page_prefix.casefold()
+            page_files = {relative: value for relative, value in files.items()
+                          if relative.casefold().startswith(page_prefix_cf)}
+            added_rels = {item["relative"] for item in added_cards}
+            if not added_rels <= page_files.keys():
+                return None
+            changed = set(added_rels)
+            text_rel = page_prefix + "文字.txt"
+            if text_rel in page_files:
+                changed.add(text_rel)
+            changed.add(AI_INDEX)
+            root, old_manifest = self._bound_root(binding, check_paths=False)
+            old_files = list(old_manifest.get("files", []))
+            recovered = set(old_files)
+            for item in old_manifest.get("pending", []):
+                target = self._child(root, item["path"])
+                if target.exists():
+                    if not target.is_file() or _digest(target) != (item["sha256"], item["size"]):
+                        raise StorageError("待提交文件已被其他内容占用：" + item["path"])
+                    recovered.add(item["path"])
+            old_files = sorted(recovered)
+            managed_before = {relative.casefold() for relative in old_files}
+            directories = set(old_manifest.get("directories", [])) | _prefixes(old_files)
+            directories.add(base_rel)
+            directories.add(base_rel + "/素材")
+            final_files = {relative for relative in old_files
+                           if not relative.casefold().startswith(page_prefix_cf)}
+            final_files |= page_files.keys()
+            final_files.add(AI_INDEX)
+            for relative in sorted(changed):
+                target = self._child(root, relative)
+                if target.exists():
+                    if not target.is_file():
+                        raise StorageError("文件被同名目录占用：" + relative)
+                    if relative.casefold() not in managed_before:
+                        raise StorageError("发现非草稿箱文件重名：" + relative)
+            pending = []
+            for relative in sorted(changed):
+                if relative.casefold() in managed_before:
+                    continue
+                value = files[relative]
+                record = ({"size": len(value), "sha256": hashlib.sha256(value).hexdigest()}
+                          if isinstance(value, bytes) else value)
+                pending.append({"path": relative, **record})
+            owned = {directory.casefold() for directory in directories}
+            for directory in sorted(_prefixes([*changed, *page_files.keys()]),
+                                    key=lambda value: (value.count("/"), value)):
+                self._ensure_directory(root, directory, owned)
+                directories.add(directory)
+            with self._folder_lock:
+                root, latest = self._bound_root(binding, check_paths=False)
+                directories |= set(latest.get("directories", []))
+                self._write_manifest(root, binding["rootId"], old_files, directories,
+                                     old_manifest.get("revision"), pending)
+            for relative in sorted(changed):
+                target = self._child(root, relative)
+                value = files[relative]
+                replace = relative.casefold() in managed_before
+                if isinstance(value, bytes):
+                    _atomic_bytes(target, value, replace=replace)
+                else:
+                    self._copy_asset(self._asset(value["sha256"]), target, value, replace=replace)
+            final_list = sorted(final_files)
+            with self._folder_lock:
+                root, current = self._bound_root(binding, check_paths=False)
+                concurrent = set(current.get("directories", [])) - directories
+                directories |= concurrent
+                self._write_manifest(root, binding["rootId"], final_list, directories, revision)
+            desired = {relative.casefold() for relative in final_list}
+            for relative in old_files:
+                if (relative.casefold().startswith(page_prefix_cf)
+                        and relative.casefold() not in desired):
+                    target = self._child(root, relative)
+                    if target.exists():
+                        if not target.is_file():
+                            raise StorageError("旧托管文件被目录占用")
+                        target.unlink()
+            with self._folder_lock:
+                root, current = self._bound_root(binding, check_paths=False)
+                concurrent = set(current.get("directories", [])) - directories
+                retained = _prefixes(final_list) | concurrent
+                for directory in sorted(directories - retained, key=lambda value: -value.count("/")):
+                    candidate = self._child(root, directory)
+                    if candidate.is_dir() and not any(candidate.iterdir()):
+                        candidate.rmdir()
+                self._write_manifest(root, binding["rootId"], final_list, retained, revision)
+            return {"revision": revision, "synced_revision": revision, "files": len(final_list),
+                    "storage_epoch": self.storage_epoch, "rootId": binding["rootId"],
+                    "root": str(root), "index": index, "incremental": True}
 
     def _read_manifest(self, root: Path, check_paths=True):
         _no_links(root)

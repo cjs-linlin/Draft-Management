@@ -6,7 +6,11 @@
 
 ## 项目约定
 
-- draft-workflow-001（2026-12-23）：`build/cli_draftbox.py` 为草稿箱轻量 CLI（标准库；`--list` 只读；`--add-image` 仅在草稿箱窗口关闭时通过 `Storage.create_generated` + `Storage.sync()` 正规入库并校验镜像哈希，不覆盖人工文件，冲突/运行中拒绝）。全局 Skill 位于 `C:\Users\Lenovo\.claude\skills\draft-workflow\`（`gen_img.py` 纯标准库读同目录 `.env`；`.env` 留空由用户填 Key，禁止读取/复用其他 skill 密钥；`SKILL.md` 定义生图入库与素材转汇报，汇报输出限分类 `output/`，不改素材与 `文字.txt`）。证据 docs/draft-workflow-cli.md。
+- desktop-ui-010（2026-12-23）：主工作台最终极简精修 + 刷新性能优化。标题栏 56px，底边 1px `@line-soft`（#E5E7EB）；页码与右侧四按钮统一 32px（上下 12px 留白），右侧从左到右「刷新」「目录」「路径」（`toolbarAction` 浅灰圆角边框白底）与「复制文档」（深色实心胶囊 `primary`+`titlePill`），`<1000px` 切 32×32 纯图标；工作区顶部边距 16px；素材标题行移除「选择文件」「AI 生图」「刷新」按钮，文字区与素材区间加通栏 1px `sectionDivider`（上下 10px）；新增 Token `--line-soft`（同步 `theme-spec.json`），禁止字面色值。刷新改为后台 `_RefreshTask`（窗口级 QThreadPool 并发 1）+ 信号回主线程：只扫当前页、已登记文件按 size 跳过不哈希、外部重复按路径 `(size,mtime_ns)` 缓存、无新增 0 写入/0 同步/不重绘并提示「没有发现新素材，已是最新。」、刷新期间按钮禁用防重入；有新文件走 `_sync_incremental_page` 仅镜像目标页与说明文件（修订号不符自动回退全量同步）。证据 docs/workbench-refined-refresh.md。
+
+- desktop-ui-009（2026-12-23）：自定义标题栏合并为单行 48px：品牌 + 页码切换 + 可拖拽空白 + 操作按钮组 + 1×20 `@card-divider` 竖线 + 窗口控制；页码区左缘对齐工作区内容左缘（随侧栏 208/164/144 同步缩进）；操作按钮高度 36，宽度 `<1000px` 只显示图标（36×36，保留 tooltip/无障碍名）；标题栏空白区与品牌区保持拖拽/双击，交互控件消费自身点击。工作区移除旧 `toolbar`，main 边距 `(20,12,20,12)`；分区标题上下间距 8px，卡片行距 12px、列距 16px，底栏 32px，卡片高度 `round(unit*0.62)+34`（保证 1280×800/1440×900/1920×900 三行完整落屏）。证据 docs/workbench-titlebar.md。
+
+- desktop-ui-008（2026-12-23，覆盖 draft-workflow-001）：素材区标题行新增「刷新」按钮，`Storage.absorb_page_media(category, page)` 扫描当前页绑定目录 `素材/`，跳过已登记/重复内容，仅导入新文件，预检 canonical 路径冲突不覆盖，提交 sync 校验后再清理外部原文件；`Storage.sync()` 不得删除 `素材/` 中未登记外部文件（有测试）。Skill `draft-workflow` 不再使用 CLI 写入或检查锁，生图直接保存到 `草稿箱数据\草稿箱文件\<分类>\第N页\素材\`，用户点「刷新」吸纳；`gen_img.py` 在同目录 `.env` 为空时只读回退 `image-gen\.env`（不打印/不复制 Key）。旧 `cli_draftbox.py` 已移除。证据 docs/refresh-from-materials.md。
 
 - desktop-ui-007（2026-12-23）：主工作台文字/素材统一 5 列网格（窄屏同步降列），同宽同高（`round(unit*3/4)+46`）、上下列对齐；工作区底色 #F3F4F6，卡片纯白 + `1px #D8DCE3` 边框、hover `#8C95A6`，图片预览底 `#F8F9FB`、底栏分割线 `#ECEEF2`，占位新建卡 `1.5px dashed #C5CBD6` + `#F8FAFC`。配色必须走 `theme-override.css` Token（新增后同步 `theme-spec.json` 摘要），禁止硬编码；1.5px 虚线由 `TextCard`/`MediaAddButton` 自绘。证据 docs/workbench-cards-ui.md。
 

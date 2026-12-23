@@ -126,12 +126,13 @@ class WorkbenchIteration(unittest.TestCase):
         dialog.grab().save(str(EVIDENCE / 'text-editor-1440.png'))
         dialog.reject()
 
-    def test_many_assets_one_content_scroll_and_fixed_toolbar(self):
+    def test_many_assets_one_content_scroll_and_fixed_title_bar(self):
         self.seed_text(8)
         for index in range(30):
             self.window.add_blob(png('#D4D8DD'), f'素材-{index}.png', 'image/png')
         settle()
         originals = [m['id'] for m in self.window.current_page()['media']]
+        self.assertFalse(hasattr(self.window, 'toolbar'))
         for width, height in ((1440, 900), (1280, 820), (1920, 1080), (700, 540), (540, 460)):
             self.window.resize(width, height)
             settle()
@@ -144,11 +145,12 @@ class WorkbenchIteration(unittest.TestCase):
                 self.assertEqual((self.window.text_columns, self.window.media_columns), (5, 5))
                 self.assertEqual(self.window.text_cards[0].width(), self.window.media_cards[0].width())
                 self.assertEqual(self.window.text_cards[0].height(), self.window.media_cards[0].height())
-            toolbar_y = self.window.toolbar.mapTo(self.window, QtCore.QPoint()).y()
+            title_geometry = self.window.title_bar.geometry()
             self.window.scroll.verticalScrollBar().setValue(self.window.scroll.verticalScrollBar().maximum())
             for _ in range(5):
                 APP.processEvents()
-            self.assertEqual(self.window.toolbar.mapTo(self.window, QtCore.QPoint()).y(), toolbar_y)
+            self.assertEqual(self.window.title_bar.geometry(), title_geometry)
+            self.assertEqual(self.window.title_bar.geometry().top(), 0)
             self.assertLessEqual(self.window.media_paste.mapTo(self.window.scroll.viewport(), QtCore.QPoint(0, self.window.media_paste.height())).y(), self.window.scroll.viewport().height())
             for card in self.window.text_cards + self.window.media_cards + [self.window.media_paste]:
                 if not card.isHidden():

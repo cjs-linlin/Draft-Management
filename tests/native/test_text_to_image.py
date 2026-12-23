@@ -387,7 +387,7 @@ class TextToImageUITests(unittest.TestCase):
                                                     'text_ai': 'synthetic-deepseek-key'})
 
     def open_text_dialog(self):
-        QtTest.QTest.mouseClick(self.window.ai_image_button, QtCore.Qt.MouseButton.LeftButton)
+        self.window.open_ai_text_image()
         settle(lambda: bool(self.window._ai_previews))
         dialog = self.window._ai_previews[-1]
         settle()

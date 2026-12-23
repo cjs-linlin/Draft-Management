@@ -5,23 +5,73 @@ import test_workbench_iteration as fixture
 from PySide6 import QtCore, QtGui, QtWidgets, QtTest
 
 
+def rect_in_bar(bar, widget):
+    return QtCore.QRect(widget.mapTo(bar, QtCore.QPoint()), widget.size())
+
+
+def blank_title_point(bar, window):
+    tabs = rect_in_bar(bar, window.tabs_scroll)
+    actions = rect_in_bar(bar, bar.actions_host)
+    return QtCore.QPoint((tabs.right() + actions.left()) // 2, bar.height() // 2)
+
+
 class TitleBarTests(unittest.TestCase):
     setUp = fixture.WorkbenchIteration.setUp
     tearDown = fixture.WorkbenchIteration.tearDown
 
-    def test_title_alignment_and_page_navigation_keep_header_visible(self):
+    def test_title_alignment_merged_controls_and_page_navigation_keep_header_visible(self):
         bar = self.window.title_bar
-        self.assertEqual(bar.geometry(), QtCore.QRect(0, 0, 1440, 52))
+        workspace = self.window.findChild(QtWidgets.QFrame, 'workspace')
+        self.assertFalse(hasattr(self.window, 'toolbar'))
+        self.assertFalse(hasattr(self.window, 'upload_button'))
+        self.assertFalse(hasattr(self.window, 'ai_image_button'))
+        self.assertEqual(self.window.media_heading.findChildren(QtWidgets.QPushButton), [])
+        self.assertTrue(bar.actions_host.isAncestorOf(self.window.refresh_button))
+        self.assertEqual(bar.geometry(), QtCore.QRect(0, 0, 1440, 56))
+        self.assertEqual(bar.bottom_border.geometry(), QtCore.QRect(0, 55, 1440, 1))
         self.assertEqual(bar.logo.size(), QtCore.QSize(20, 20))
-        self.assertEqual(bar.logo.x(), 20)
-        self.assertEqual(bar.caption.x() - bar.logo.geometry().right() - 1, 10)
+        self.assertEqual(bar.logo.mapTo(bar, QtCore.QPoint()).x(), 20)
+        self.assertEqual(bar.logo.mapTo(bar, QtCore.QPoint()).y(), 18)
+        self.assertEqual(bar.caption.mapTo(bar, QtCore.QPoint()).x()
+                         - bar.logo.mapTo(bar, QtCore.QPoint()).x() - 20, 10)
         self.assertEqual(bar.caption.font().pixelSize(), 14)
         self.assertEqual(bar.caption.font().weight(), 600)
-        self.assertEqual(self.window.page_stack.y(), 52)
-        self.assertEqual(self.window.page_stack.height(), 848)
+        self.assertEqual(self.window.page_stack.y(), 56)
+        self.assertEqual(self.window.page_stack.height(), 844)
+        tabs = rect_in_bar(bar, self.window.tabs_scroll)
+        self.assertEqual(tabs.left(), workspace.mapTo(self.window, QtCore.QPoint()).x() + 20)
+        self.assertEqual(tabs.top(), 12)
+        self.assertEqual(tabs.height(), 32)
+        self.assertEqual(self.window.tabs_scroll.horizontalScrollBar().maximum(), 0)
+        actions = rect_in_bar(bar, bar.actions_host)
+        self.assertEqual(actions.height(), 32)
+        self.assertEqual(actions.top(), 12)
+        self.assertLess(tabs.right(), actions.left())
+        controls_expected = (
+            (self.window.refresh_button, '刷新', '刷新当前页素材'),
+            (self.window.open_button, '目录', '打开当前页文件夹'),
+            (self.window.copy_folder_button, '路径', '复制文件夹路径'),
+            (self.window.copy_button, '复制文档', '复制说明文档'),
+        )
+        self.assertEqual(self.window.actions_layout.count(), 4)
+        for control, label, tooltip in controls_expected:
+            self.assertIs(control.window(), self.window)
+            self.assertEqual(control.height(), 32)
+            self.assertEqual(control.iconSize(), QtCore.QSize(16, 16))
+            self.assertEqual(control.text(), label)
+            self.assertEqual(control.toolTip(), tooltip)
+            self.assertTrue(control.property('titleCompact') in (False, None))
+        self.assertEqual(self.window.copy_button.objectName(), 'primary')
+        self.assertEqual(self.window.copy_button.property('titlePill'), True)
+        divider = rect_in_bar(bar, bar.divider)
+        self.assertEqual(divider.size(), QtCore.QSize(1, 20))
+        controls = rect_in_bar(bar, bar.controls_host)
+        self.assertLess(actions.right(), divider.left())
+        self.assertLess(divider.right(), controls.left())
+        self.assertLessEqual(controls.right(), bar.width() - 16)
         for control in (bar.minimize_button, bar.maximize_button, bar.close_button):
             self.assertEqual(control.size(), QtCore.QSize(32, 32))
-            self.assertEqual(control.y(), 10)
+            self.assertEqual(control.mapTo(bar, QtCore.QPoint()).y(), 12)
             self.assertEqual(control.iconSize(), QtCore.QSize(16, 16))
         settings = self.window.show_settings()
         fixture.settle()
@@ -31,14 +81,16 @@ class TitleBarTests(unittest.TestCase):
         fixture.settle()
         self.assertTrue(bar.isVisible())
 
-    def test_window_buttons_and_title_double_click(self):
+    def test_window_buttons_and_blank_title_double_click(self):
         bar = self.window.title_bar
+        point = blank_title_point(bar, self.window)
+        self.assertIsNone(bar.childAt(point))
         normal = self.window.size()
         bar.maximize_button.click()
         fixture.settle()
         self.assertTrue(self.window.isMaximized())
         self.assertEqual(bar.maximize_button.accessibleName(), '还原窗口')
-        QtTest.QTest.mouseDClick(bar, QtCore.Qt.MouseButton.LeftButton, pos=QtCore.QPoint(300, 25))
+        QtTest.QTest.mouseDClick(bar, QtCore.Qt.MouseButton.LeftButton, pos=point)
         fixture.settle()
         self.assertFalse(self.window.isMaximized())
         self.assertEqual(self.window.size(), normal)
@@ -53,10 +105,21 @@ class TitleBarTests(unittest.TestCase):
 
     def test_move_and_resize_delegate_to_platform_and_do_not_capture_other_windows(self):
         handle = self.window.windowHandle()
+        bar = self.window.title_bar
+        point = blank_title_point(bar, self.window)
+        self.assertIsNone(bar.childAt(point))
         with patch.object(handle, 'startSystemMove', return_value=True) as move:
-            QtTest.QTest.mouseClick(self.window.title_bar, QtCore.Qt.MouseButton.LeftButton,
-                                   pos=QtCore.QPoint(300, 25))
+            QtTest.QTest.mouseClick(bar, QtCore.Qt.MouseButton.LeftButton, pos=point)
             move.assert_called_once()
+        # Logo/caption are transparent to mouse events, so they keep dragging the window.
+        with patch.object(handle, 'startSystemMove', return_value=True) as move:
+            QtTest.QTest.mouseClick(bar, QtCore.Qt.MouseButton.LeftButton, pos=QtCore.QPoint(30, 24))
+            move.assert_called_once()
+        # Page tabs consume their own click and never start a window move.
+        page_tab = self.window.tabs_layout.itemAt(0).widget()
+        with patch.object(handle, 'startSystemMove', return_value=True) as move:
+            QtTest.QTest.mouseClick(page_tab, QtCore.Qt.MouseButton.LeftButton, pos=page_tab.rect().center())
+            move.assert_not_called()
         local = QtCore.QPointF(1, self.window.height()-1)
         global_pos = QtCore.QPointF(self.window.mapToGlobal(local.toPoint()))
         event = QtGui.QMouseEvent(QtCore.QEvent.Type.MouseButtonPress, local, global_pos,
@@ -73,6 +136,52 @@ class TitleBarTests(unittest.TestCase):
         self.window.showMaximized()
         fixture.settle()
         self.assertFalse(self.window.resize_filter.edges_at(QtCore.QPoint(1, 1)))
+
+    def test_compact_title_bar_aligns_compresses_and_never_overlaps(self):
+        bar = self.window.title_bar
+        workspace = self.window.findChild(QtWidgets.QFrame, 'workspace')
+        for width in (1440, 1000, 999, 700, 540):
+            self.window.resize(width, 900)
+            fixture.settle()
+            self.window.reflow()
+            for _ in range(5):
+                fixture.APP.processEvents()
+            brand = rect_in_bar(bar, bar.brand)
+            tabs = rect_in_bar(bar, self.window.tabs_scroll)
+            actions = rect_in_bar(bar, bar.actions_host)
+            divider = rect_in_bar(bar, bar.divider_host)
+            controls = rect_in_bar(bar, bar.controls_host)
+            self.assertEqual(brand.left(), 16, width)
+            self.assertEqual(tabs.left(), workspace.mapTo(self.window, QtCore.QPoint()).x() + 20, width)
+            self.assertEqual(tabs.top(), 12, width)
+            self.assertEqual(tabs.height(), 32, width)
+            self.assertGreater(tabs.width(), 0, width)
+            self.assertEqual(actions.height(), 32, width)
+            self.assertEqual(actions.top(), 12, width)
+            self.assertEqual(controls.height(), 32, width)
+            self.assertEqual(controls.top(), 12, width)
+            self.assertLess(brand.right(), tabs.left(), width)
+            self.assertLess(tabs.right(), actions.left(), width)
+            self.assertGreaterEqual(actions.left() - tabs.right(), 8, width)
+            self.assertLess(actions.right(), divider.left(), width)
+            self.assertLess(divider.right(), controls.left(), width)
+            self.assertLessEqual(controls.right(), width - 16, width)
+            compact = width < 1000
+            expected = ('', '', '', '') if compact else ('刷新', '目录', '路径', '复制文档')
+            labels = ('刷新', '目录', '路径', '复制文档')
+            tooltips = ('刷新当前页素材', '打开当前页文件夹', '复制文件夹路径', '复制说明文档')
+            for control, text, label, tooltip in zip(
+                    (self.window.refresh_button, self.window.open_button,
+                     self.window.copy_folder_button, self.window.copy_button),
+                    expected, labels, tooltips):
+                self.assertEqual(control.text(), text, (width, label))
+                self.assertEqual(control.accessibleName(), label, (width, label))
+                self.assertEqual(control.toolTip(), tooltip, (width, label))
+                self.assertEqual(control.height(), 32, (width, label))
+                if compact:
+                    self.assertEqual(control.width(), 32, (width, label))
+            if width == 540:
+                self.assertGreater(self.window.tabs_scroll.horizontalScrollBar().maximum(), 0)
 
 
 if __name__ == '__main__':

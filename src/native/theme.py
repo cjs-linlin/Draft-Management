@@ -15,7 +15,10 @@ TOKENS = {
 STYLE = '''
 QWidget {font-family:"Noto Sans SC","Microsoft YaHei UI","Microsoft YaHei";font-size:14px;color:#111827;}
 QMainWindow,QWidget#main,QWidget#pageView {background:@workbench-bg;}
-QFrame#appTitleBar {background:white;border:0;}
+QFrame#appTitleBar {background:@bg-island;border:0;}
+QFrame#titleBottomBorder {background:@line-soft;border:0;}
+QFrame#titleDivider {background:@card-divider;border:0;}
+QFrame#sectionDivider {background:@line-soft;border:0;}
 QLabel#appCaption {font-size:14px;font-weight:600;color:#111827;}
 QPushButton#windowControl,QPushButton#windowClose {background:transparent;border:0;border-radius:8px;padding:0;min-height:0;}
 QPushButton#windowControl:hover {background:#F3F4F6;}
@@ -47,7 +50,9 @@ QWidget#canvas,QWidget#categoriesCanvas,QWidget#tabsCanvas {background:transpare
 QLabel#heading {font-size:14px;font-weight:600;color:#111827;}
 QLabel#muted {color:#6B7280;font-size:12px;}
 QPushButton#minor {border:0;background:transparent;color:#6B7280;padding:4px 6px;min-height:20px;font-size:12px;}
-QPushButton#toolbarAction {border:0;background:transparent;color:#111827;padding:7px 8px;font-size:14px;}
+QPushButton#toolbarAction {border:1px solid @line-soft;background:@bg-island;color:@text-primary;border-radius:8px;padding:5px 8px;font-size:14px;}
+QPushButton#primary[titlePill="true"] {border-radius:16px;padding:5px 10px;}
+QPushButton#primary[titleCompact="true"],QPushButton#toolbarAction[titleCompact="true"] {padding:0;}
 QPushButton#primary {font-weight:500;}
 QFrame#textCard,QFrame#mediaCard {border:1px solid @card-border;border-radius:12px;background:@bg-island;}
 QFrame#textCard:hover,QFrame#mediaCard:hover {border-color:@card-border-hover;}

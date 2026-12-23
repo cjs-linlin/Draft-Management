@@ -97,9 +97,9 @@ class AIIntegration(unittest.TestCase):
         operation=self.window._image_client.operations[-1]
         operation.succeeded.emit(self.generated);operation.finished.emit();settle()
 
-    def test_unified_settings_and_three_toolbar_actions(self):
+    def test_unified_settings_and_four_toolbar_actions(self):
         self.assertFalse(hasattr(self.window,'folder_button'))
-        self.assertEqual(self.window.actions_layout.count(),3)
+        self.assertEqual(self.window.actions_layout.count(),4)
         for width,height in ((1280,752),(540,460)):
             self.window.resize(width,height);settle()
             dialog=self.window.show_settings()

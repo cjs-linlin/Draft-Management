@@ -87,7 +87,7 @@ class WorkbenchCardsTests(unittest.TestCase):
             media = self.window.media_cards + [self.window.media_paste]
             self.assertTrue(visible_text)
             card_width = media[0].width()
-            card_height = round(card_width * 3 / 4) + 46
+            card_height = round(card_width * 0.62) + 34
             for card in visible_text + media:
                 self.assertEqual(card.width(), card_width, (width, card.objectName()))
                 self.assertEqual(card.height(), card_height, (width, card.objectName()))
@@ -168,6 +168,7 @@ class WorkbenchCardsTests(unittest.TestCase):
                                  card.preview.width() // 2, 14).name(), '#f8f9fb')
         footer = card.findChild(QtWidgets.QWidget, 'assetFooter')
         self.assertIsNotNone(footer)
+        self.assertEqual(footer.height(), 32)
         self.assertEqual(color_of(image, footer, self.window,
                                  footer.width() // 2, 0).name(), '#eceef2')
         self.assertEqual(color_of(image, footer, self.window,
@@ -192,15 +193,55 @@ class WorkbenchCardsTests(unittest.TestCase):
             self.assertEqual(color_of(self.window.grab().toImage(), card, self.window,
                                       0, card.height() // 2).name(), '#d8dce3', card.objectName())
 
+    def test_three_full_rows_fit_common_fullscreen_heights_and_compact_spacing(self):
+        self.window.current_page()['text'] = [{'id': 'note-1', 'text': '正文', 'created': 1}]
+        self.window.render_cards()
+        for index in range(9):
+            self.window.add_blob(white_png(), f'fit-{index}.png', 'image/png')
+        settle()
+        for width, height in ((1280, 800), (1440, 900), (1920, 900)):
+            self.window.resize(width, height)
+            settle()
+            self.window.reflow()
+            for _ in range(5):
+                APP.processEvents()
+            self.assertEqual(self.window.text_columns, 5, (width, height))
+            media = self.window.media_cards + [self.window.media_paste]
+            self.assertEqual(len(media), 10, (width, height))
+            viewport = self.window.scroll.viewport()
+            for card in self.window.text_cards + media:
+                self.assertFalse(card.isHidden())
+                bottom = card.mapTo(viewport, QtCore.QPoint(0, card.height())).y()
+                self.assertLessEqual(bottom, viewport.height(), (width, height, card.objectName()))
+            self.assertEqual(self.window.scroll.verticalScrollBar().maximum(), 0, (width, height))
+            self.assertEqual(self.window.text_section.y()
+                             - self.window.text_heading.y() - self.window.text_heading.height(), 8)
+            self.assertEqual(self.window.section_divider.y()
+                             - self.window.text_section.y() - self.window.text_section.height(), 10)
+            self.assertEqual(self.window.section_divider.height(), 1)
+            self.assertEqual(self.window.section_divider.width(), self.window.media_heading.width())
+            self.assertEqual(self.window.media_heading.y()
+                             - self.window.section_divider.y() - self.window.section_divider.height(), 10)
+            self.assertEqual(self.window.media_section.y()
+                             - self.window.media_heading.y() - self.window.media_heading.height(), 8)
+            self.assertEqual(self.window.media_section.height(), media[0].height() * 2 + 12)
+            self.assertEqual(self.window.media_grid.horizontalSpacing(), 16)
+            self.assertEqual(self.window.media_grid.verticalSpacing(), 12)
+            self.assertEqual(media[0].height(), round(media[0].width() * 0.62) + 34)
+
     def test_new_colors_come_from_override_tokens_and_match_theme_spec(self):
         expected = {
             'workbench-bg': '#F3F4F6', 'card-border': '#D8DCE3',
             'card-border-hover': '#8C95A6', 'preview-bg': '#F8F9FB',
             'card-divider': '#ECEEF2', 'placeholder-bg': '#F8FAFC',
-            'placeholder-border': '#C5CBD6',
+            'placeholder-border': '#C5CBD6', 'line-soft': '#E5E7EB',
         }
         for name, value in expected.items():
             self.assertEqual(token(name).upper(), value)
+        self.assertIn('QFrame#titleBottomBorder {background:#E5E7EB;border:0;}', STYLE)
+        self.assertIn('QFrame#sectionDivider {background:#E5E7EB;border:0;}', STYLE)
+        self.assertIn('QPushButton#toolbarAction {border:1px solid #E5E7EB;', STYLE)
+        self.assertIn('QPushButton#primary[titlePill="true"] {border-radius:16px;', STYLE)
         self.assertIn('QFrame#textCard,QFrame#mediaCard {border:1px solid #D8DCE3', STYLE)
         self.assertIn('QFrame#textCard:hover,QFrame#mediaCard:hover {border-color:#8C95A6;', STYLE)
         self.assertIn('QPushButton#preview {background:#F8F9FB;', STYLE)

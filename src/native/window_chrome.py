@@ -7,31 +7,81 @@ except ImportError:
 
 
 class TitleBar(QtWidgets.QFrame):
+    HEIGHT = 56
+
     def __init__(self, window, icon):
         super().__init__(window)
         self.owner = window
         self._icon = icon
+        self._action_buttons = ()
+        self._actions_compact = None
+        self.tabs_scroll = None
+        self.actions = None
         self.setObjectName('appTitleBar')
-        self.setFixedHeight(52)
+        self.bottom_border = QtWidgets.QFrame(self, objectName='titleBottomBorder')
+        self.bottom_border.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.bottom_border.setFixedHeight(1)
+        self.setFixedHeight(self.HEIGHT)
         self.setMouseTracking(True)
         row = QtWidgets.QHBoxLayout(self)
-        row.setContentsMargins(20, 0, 20, 0)
-        row.setSpacing(10)
+        self.row = row
+        row.setContentsMargins(16, 0, 16, 0)
+        row.setSpacing(0)
+        self.brand = QtWidgets.QWidget(self, objectName='titleBrand')
+        self.brand.setFixedWidth(240)
+        self.brand.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        brand_layout = QtWidgets.QHBoxLayout(self.brand)
+        brand_layout.setContentsMargins(4, 0, 0, 0)
+        brand_layout.setSpacing(10)
         self.logo = QtWidgets.QLabel()
         self.logo.setFixedSize(20, 20)
         self.logo.setPixmap(self._icon('app-panel').pixmap(20, 20))
         self.caption = QtWidgets.QLabel('草稿箱', objectName='appCaption')
         for label in (self.logo, self.caption):
             label.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        row.addWidget(self.logo)
-        row.addWidget(self.caption)
-        row.addStretch()
+        brand_layout.addWidget(self.logo)
+        brand_layout.addWidget(self.caption)
+        brand_layout.addStretch(1)
+        row.addWidget(self.brand)
+        self.tabs_host = QtWidgets.QWidget(self, objectName='titleTabs')
+        self.tabs_host.setMinimumWidth(0)
+        self.tabs_host.setSizePolicy(QtWidgets.QSizePolicy.Policy.Maximum, QtWidgets.QSizePolicy.Policy.Fixed)
+        tabs_layout = QtWidgets.QHBoxLayout(self.tabs_host)
+        self.tabs_host_layout = tabs_layout
+        tabs_layout.setContentsMargins(0, 0, 0, 0)
+        tabs_layout.setSpacing(0)
+        row.addWidget(self.tabs_host)
+        row.addSpacing(8)
+        row.addStretch(1)
+        self.actions_host = QtWidgets.QWidget(self, objectName='titleActions')
+        self.actions_host.setSizePolicy(QtWidgets.QSizePolicy.Policy.Fixed, QtWidgets.QSizePolicy.Policy.Fixed)
+        actions_layout = QtWidgets.QHBoxLayout(self.actions_host)
+        self.actions_host_layout = actions_layout
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(0)
+        row.addWidget(self.actions_host)
+        self.divider_host = QtWidgets.QWidget(self)
+        self.divider_host.setFixedWidth(17)
+        self.divider_host.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        divider_layout = QtWidgets.QHBoxLayout(self.divider_host)
+        divider_layout.setContentsMargins(8, 0, 8, 0)
+        divider_layout.setSpacing(0)
+        self.divider = QtWidgets.QFrame(objectName='titleDivider')
+        self.divider.setFixedSize(1, 20)
+        divider_layout.addWidget(self.divider)
+        row.addWidget(self.divider_host)
+        self.controls_host = QtWidgets.QWidget(self, objectName='titleWindowControls')
+        self.controls_host.setFixedSize(104, 32)
+        controls_layout = QtWidgets.QHBoxLayout(self.controls_host)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(4)
         self.minimize_button = self._button('window-minus', '最小化', window.showMinimized)
         self.maximize_button = self._button('window-square', '最大化', self.toggle_maximized)
         self.close_button = self._button('window-close', '关闭', window.close)
         self.close_button.setObjectName('windowClose')
         for button in (self.minimize_button, self.maximize_button, self.close_button):
-            row.addWidget(button)
+            controls_layout.addWidget(button)
+        row.addWidget(self.controls_host)
 
     def _button(self, glyph, label, callback):
         control = FeedbackButton(objectName='windowControl')
@@ -42,6 +92,64 @@ class TitleBar(QtWidgets.QFrame):
         control.setAccessibleName(label)
         control.clicked.connect(callback)
         return control
+
+    def attach_workbench(self, tabs_scroll, actions, action_buttons):
+        self.tabs_scroll = tabs_scroll
+        self.actions = actions
+        self._action_buttons = tuple(action_buttons)
+        self.tabs_host_layout.addWidget(tabs_scroll)
+        self.actions_host_layout.addWidget(actions)
+        self.set_actions_compact(False)
+        self.refresh_layout()
+
+    def set_sidebar_width(self, width):
+        self.brand.setFixedWidth(width + 32)
+        self.refresh_layout()
+
+    def set_actions_compact(self, compact):
+        compact = bool(compact)
+        if self._actions_compact == compact:
+            return
+        self._actions_compact = compact
+        for control, label in self._action_buttons:
+            control.setText('' if compact else label)
+            control.setAccessibleName(label)
+            control.setProperty('titleCompact', compact)
+            control.style().unpolish(control)
+            control.style().polish(control)
+            if compact:
+                control.setFixedSize(32, 32)
+            else:
+                control.setMinimumWidth(0)
+                control.setMaximumWidth(16777215)
+                control.setFixedHeight(32)
+            control.updateGeometry()
+        self.refresh_layout()
+
+    def refresh_layout(self):
+        if self.actions is not None:
+            self.actions.layout().activate()
+            self.actions_host_layout.activate()
+            self.actions_host.setFixedWidth(max(0, self.actions.sizeHint().width()))
+        if self.tabs_scroll is not None:
+            self.tabs_scroll.updateGeometry()
+            self.tabs_host_layout.activate()
+        self.tabs_host.updateGeometry()
+        self.row.activate()
+
+    def tabs_changed(self):
+        if self.tabs_scroll is not None:
+            self.tabs_scroll.updateGeometry()
+        self.tabs_host_layout.invalidate()
+        self.tabs_host.updateGeometry()
+        self.row.activate()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        border = getattr(self, 'bottom_border', None)
+        if border is not None:
+            border.setGeometry(0, self.height() - 1, self.width(), 1)
+            border.raise_()
 
     def toggle_maximized(self):
         if self.owner.isMaximized():

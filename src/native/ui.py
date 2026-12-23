@@ -103,6 +103,21 @@ def icon_button(glyph, label, callback):
     return value
 
 
+class PageTabsScroll(QtWidgets.QScrollArea):
+    """Size the page strip to its buttons while allowing it to shrink and scroll."""
+
+    def sizeHint(self):
+        canvas = self.widget()
+        layout = canvas.layout() if canvas is not None else None
+        if layout is None:
+            return super().sizeHint()
+        layout.activate()
+        return QtCore.QSize(layout.sizeHint().width(), 32)
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(48, 32)
+
+
 class CategoryButton(FeedbackButton):
     def paintEvent(self, event):
         option = QtWidgets.QStyleOptionButton()
@@ -193,6 +208,31 @@ class Job(QtCore.QThread):
             self.result.emit(self.work())
         except Exception as exc:
             self.failure.emit(str(exc))
+
+
+class _RefreshSignals(QtCore.QObject):
+    completed = QtCore.Signal(object)
+
+
+class _RefreshTask(QtCore.QRunnable):
+    """Background scan/ingest for the 刷新 action without touching widgets."""
+
+    def __init__(self, store, category_id, page_id):
+        super().__init__()
+        self.store = store
+        self.category_id = category_id
+        self.page_id = page_id
+        self.signals = _RefreshSignals()
+
+    def run(self):
+        try:
+            result = self.store.absorb_page_media(self.category_id, self.page_id)
+            self.signals.completed.emit({'ok': True, 'result': result})
+        except Exception as exc:
+            try:
+                self.signals.completed.emit({'ok': False, 'error': str(exc)})
+            except RuntimeError:
+                pass
 
 
 class Thumbnailer(QtCore.QObject):
@@ -539,9 +579,9 @@ class MediaCard(FeedbackFrame):
         self.badge.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.badge.hide()
         footer = QtWidgets.QWidget(objectName='assetFooter')
-        footer.setFixedHeight(44)
+        footer.setFixedHeight(32)
         line = QtWidgets.QHBoxLayout(footer)
-        line.setContentsMargins(4, 2, 3, 2)
+        line.setContentsMargins(4, 1, 3, 1)
         line.setSpacing(0)
         self.name = QtWidgets.QLineEdit(model.get('title') or Path(model['name']).stem, objectName='assetName')
         self.name.setMinimumWidth(0)
@@ -628,6 +668,12 @@ class NativeWindow(QtWidgets.QMainWindow):
         self._sync_again = False
         self._after_sync = []
         self._dialogs = []
+        self._refreshing = False
+        self._refresh_task = None
+        self._refresh_target = None
+        self._refresh_save_pending = False
+        self._refresh_pool = QtCore.QThreadPool(self)
+        self._refresh_pool.setMaxThreadCount(1)
         self._ready_layout = False
         self._text_expanded = {}
         self._text_card_cache = {}
@@ -680,10 +726,6 @@ class NativeWindow(QtWidgets.QMainWindow):
         shell_layout = QtWidgets.QVBoxLayout(shell)
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
-        self.title_bar = TitleBar(self, icon)
-        shell_layout.addWidget(self.title_bar)
-        shell_layout.addWidget(self.page_stack, 1)
-        self.setCentralWidget(shell)
         self.page_stack.addWidget(root)
         outer = QtWidgets.QHBoxLayout(root)
         outer.setContentsMargins(16, 16, 16, 16)
@@ -720,17 +762,14 @@ class NativeWindow(QtWidgets.QMainWindow):
         outer.addWidget(self.sidebar)
         frame = QtWidgets.QFrame(objectName='workspace')
         main = QtWidgets.QVBoxLayout(frame)
-        main.setContentsMargins(20, 20, 20, 20)
-        main.setSpacing(24)
+        main.setContentsMargins(20, 16, 20, 12)
+        main.setSpacing(0)
         self.main_layout = main
-        self.toolbar = QtWidgets.QWidget()
-        self.toolbar_layout = QtWidgets.QBoxLayout(QtWidgets.QBoxLayout.Direction.LeftToRight, self.toolbar)
-        self.toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        self.toolbar_layout.setSpacing(9)
-        self.tabs_scroll = QtWidgets.QScrollArea()
+        self.tabs_scroll = PageTabsScroll()
         self.tabs_scroll.setWidgetResizable(True)
-        self.tabs_scroll.setFixedHeight(36)
+        self.tabs_scroll.setFixedHeight(32)
         self.tabs_scroll.setMinimumWidth(0)
+        self.tabs_scroll.setSizePolicy(QtWidgets.QSizePolicy.Policy.Maximum, QtWidgets.QSizePolicy.Policy.Fixed)
         self.tabs_scroll.setHorizontalScrollBarPolicy(HIDDEN_BAR)
         self.tabs_scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
         self.tabs_canvas = QtWidgets.QWidget(objectName='tabsCanvas')
@@ -739,20 +778,26 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.tabs_layout.setSpacing(6)
         self.tabs_scroll.setWidget(self.tabs_canvas)
         self.tabs_canvas.setAutoFillBackground(False)
-        self.toolbar_layout.addWidget(self.tabs_scroll, 1)
         self.actions = QtWidgets.QWidget()
         self.actions_layout = QtWidgets.QGridLayout(self.actions)
         self.actions_layout.setContentsMargins(0, 0, 0, 0)
         self.actions_layout.setSpacing(7)
-        self.open_button = button('打开文件夹', callback=self.open_current_folder, glyph='open-folder')
-        self.copy_folder_button = button('复制文件夹路径', 'toolbarAction', self.copy_current_folder, 'link')
-        self.open_button.setObjectName('toolbarAction')
-        self.copy_button = button('复制说明文档', 'primary', self.copy_index, 'copy')
-        for control in (self.open_button, self.copy_folder_button, self.copy_button):
-            control.setFixedHeight(36)
+        self.refresh_button = button('刷新', 'toolbarAction', self.refresh_media, 'refresh')
+        self.open_button = button('目录', 'toolbarAction', self.open_current_folder, 'open-folder')
+        self.copy_folder_button = button('路径', 'toolbarAction', self.copy_current_folder, 'link')
+        self.copy_button = button('复制文档', 'primary', self.copy_index, 'copy')
+        self.copy_button.setProperty('titlePill', True)
+        for control, tooltip in (
+                (self.refresh_button, '刷新当前页素材'),
+                (self.open_button, '打开当前页文件夹'),
+                (self.copy_folder_button, '复制文件夹路径'),
+                (self.copy_button, '复制说明文档')):
+            control.setFixedHeight(32)
             control.setIconSize(QtCore.QSize(16, 16))
-        self.toolbar_layout.addWidget(self.actions)
-        main.addWidget(self.toolbar)
+            control.setToolTip(tooltip)
+        for i, control in enumerate((self.refresh_button, self.open_button,
+                                     self.copy_folder_button, self.copy_button)):
+            self.actions_layout.addWidget(control, 0, i)
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setVerticalScrollBarPolicy(HIDDEN_BAR)
@@ -789,13 +834,6 @@ class NativeWindow(QtWidgets.QMainWindow):
         media_title_line.addWidget(media_icon)
         self.media_heading.setFixedHeight(24)
         media_title_line.addWidget(QtWidgets.QLabel('图片 / 视频 / 文档', objectName='heading'), 1)
-        self.upload_button = button('选择文件', 'minor', self.choose_files, 'upload')
-        self.upload_button.setIconSize(QtCore.QSize(15, 15))
-        media_title_line.addWidget(self.upload_button)
-        self.ai_image_button = button('AI 生图', 'minor', self.open_ai_text_image, 'image')
-        self.ai_image_button.setIconSize(QtCore.QSize(15, 15))
-        self.ai_image_button.setAccessibleName('AI 文生图')
-        media_title_line.addWidget(self.ai_image_button)
         self.media_paste = MediaAddButton(self.paste_media)
         self.media_paste.setAccessibleName('粘贴图片、视频或文档')
         self.text_section = QtWidgets.QWidget()
@@ -806,17 +844,37 @@ class NativeWindow(QtWidgets.QMainWindow):
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setSpacing(12)
             grid.setAlignment(QtCore.Qt.AlignmentFlag.AlignTop)
+        self.section_divider = QtWidgets.QFrame(objectName='sectionDivider')
+        self.section_divider.setFixedHeight(1)
+        self.section_divider.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                           QtWidgets.QSizePolicy.Policy.Fixed)
         self.grid.addWidget(self.text_heading, 0, 0)
-        self.grid.setRowMinimumHeight(1, 12)
+        self.grid.setRowMinimumHeight(1, 8)
         self.grid.addWidget(self.text_section, 2, 0)
-        self.grid.setRowMinimumHeight(3, 24)
-        self.grid.addWidget(self.media_heading, 4, 0)
-        self.grid.setRowMinimumHeight(5, 12)
-        self.grid.addWidget(self.media_section, 6, 0)
-        self.grid.setRowStretch(7, 1)
+        self.grid.setRowMinimumHeight(3, 10)
+        self.grid.addWidget(self.section_divider, 4, 0)
+        self.grid.setRowMinimumHeight(5, 10)
+        self.grid.addWidget(self.media_heading, 6, 0)
+        self.grid.setRowMinimumHeight(7, 8)
+        self.grid.addWidget(self.media_section, 8, 0)
+        self.grid.setRowStretch(9, 1)
         self.scroll.setWidget(self.canvas)
         main.addWidget(self.scroll, 1)
         outer.addWidget(frame, 1)
+        self.title_bar = TitleBar(self, icon)
+        self.title_bar.attach_workbench(
+            self.tabs_scroll,
+            self.actions,
+            (
+                (self.refresh_button, '刷新'),
+                (self.open_button, '目录'),
+                (self.copy_folder_button, '路径'),
+                (self.copy_button, '复制文档'),
+            ),
+        )
+        shell_layout.addWidget(self.title_bar)
+        shell_layout.addWidget(self.page_stack, 1)
+        self.setCentralWidget(shell)
         self.toast = QtWidgets.QLabel(self, objectName='toast')
         self.toast.setWordWrap(True)
         self.toast.setAlignment(ALIGN_CENTER)
@@ -856,6 +914,11 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.save_timer.stop()
         if self._importing or self._maintenance_pending:
             return False
+        if self._refreshing:
+            if additions:
+                return False
+            self._refresh_save_pending = True
+            return True
         try:
             current_hash = self._state_hash()
             if not additions and current_hash == self._last_saved_hash:
@@ -879,6 +942,9 @@ class NativeWindow(QtWidgets.QMainWindow):
             self._after_sync.append(callback)
         if not self.store.binding:
             self._after_sync.clear()
+            return
+        if self._refreshing:
+            self._sync_again = True
             return
         if self._job:
             self._sync_again = True
@@ -1125,21 +1191,24 @@ class NativeWindow(QtWidgets.QMainWindow):
         category = self.current_category()
         for i, page in enumerate(category['pages']):
             tab = button(str(i+1), 'selected' if page['id'] == category['activePage'] else 'tab', lambda _=False, p=page: self.select_page(p['id']))
-            tab.setFixedSize(35, 36)
+            tab.setFixedSize(35, 32)
             tab.setAccessibleName('第 '+str(i+1)+' 页')
             tab.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
             tab.customContextMenuRequested.connect(lambda point, p=page, t=tab: self.page_menu(p, t.mapToGlobal(point)))
             self.tabs_layout.addWidget(tab)
         add = button(name='tab', callback=self.new_page, glyph='plus')
         add.setAccessibleName('新增页面')
-        add.setFixedSize(35, 36)
+        add.setFixedSize(35, 32)
         self.tabs_layout.addWidget(add)
         remove = button(name='tab', callback=lambda: self.delete_page(self.current_page()), glyph='minus')
         remove.setAccessibleName('删除当前页')
-        remove.setFixedSize(35, 36)
+        remove.setFixedSize(35, 32)
         remove.setEnabled(len(category['pages']) > 1)
         self.tabs_layout.addWidget(remove)
         self.tabs_layout.addStretch()
+        self.tabs_scroll.updateGeometry()
+        if hasattr(self, 'title_bar'):
+            self.title_bar.tabs_changed()
 
     def page_menu(self, page, position):
         menu = FeedbackMenu(self)
@@ -1279,18 +1348,10 @@ class NativeWindow(QtWidgets.QMainWindow):
             return
         self.layout_timer.stop()
         width = self.width()
-        self.sidebar.setFixedWidth(144 if width < 700 else 164 if width < 1150 else 208)
-        self.toolbar_layout.setDirection(QtWidgets.QBoxLayout.Direction.TopToBottom if width < 1000 else QtWidgets.QBoxLayout.Direction.LeftToRight)
-        for control in (self.open_button, self.copy_folder_button, self.copy_button):
-            self.actions_layout.removeWidget(control)
-        if width < 700:
-            self.actions_layout.addWidget(self.open_button, 0, 0)
-            self.actions_layout.addWidget(self.copy_folder_button, 0, 1)
-            self.actions_layout.addWidget(self.copy_button, 1, 0, 1, 2)
-        else:
-            for i, control in enumerate((self.open_button, self.copy_folder_button, self.copy_button)):
-                self.actions_layout.addWidget(control, 0, i)
-        self.toolbar_layout.activate()
+        sidebar_width = 144 if width < 700 else 164 if width < 1150 else 208
+        self.sidebar.setFixedWidth(sidebar_width)
+        self.title_bar.set_sidebar_width(sidebar_width)
+        self.title_bar.set_actions_compact(width < 1000)
         self.main_layout.activate()
         available = max(1, self.scroll.viewport().width())
         self.grid_columns = max(1, min(5, (available + 16) // 186))
@@ -1356,10 +1417,12 @@ class NativeWindow(QtWidgets.QMainWindow):
             grid.setColumnMinimumWidth(i, 0)
             grid.setColumnStretch(i, 0)
         gap = 16
+        row_gap = 12
         unit = max(1, (available - gap * (columns - 1)) // columns)
-        grid.setSpacing(gap)
+        grid.setHorizontalSpacing(gap)
+        grid.setVerticalSpacing(row_gap)
         grid.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignTop)
-        height = round(unit * 3 / 4) + 46
+        height = round(unit * 0.62) + 34
         for i in range(columns):
             grid.setColumnMinimumWidth(i, unit)
             grid.setColumnStretch(i, 0)
@@ -1369,13 +1432,97 @@ class NativeWindow(QtWidgets.QMainWindow):
         rows = (len(cards) + columns - 1) // columns
         section = grid.parentWidget()
         section.setFixedWidth(columns * unit + max(0, columns - 1) * gap)
-        section.setFixedHeight(rows * height + max(0, rows - 1) * gap)
+        section.setFixedHeight(rows * height + max(0, rows - 1) * row_gap)
         grid.activate()
 
     def choose_files(self):
         paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, '选择文件', '', '所有文件 (*)')
         if paths:
             self.add_files([Path(p) for p in paths])
+
+    def refresh_media(self):
+        QtGui.QGuiApplication.inputMethod().commit()
+        if self._refreshing or self._importing or self._maintenance_pending:
+            return
+        if self._job:
+            return self.notify('正在处理其他任务，请稍候。')
+        if not self.save_now():
+            return
+        category = self.current_category()
+        page = self.current_page()
+        self._refreshing = True
+        self._refresh_target = (category['id'], page['id'])
+        self._refresh_save_pending = False
+        self.sync_timer.stop()
+        self.refresh_button.setEnabled(False)
+        self.refresh_button.setToolTip('正在刷新当前页素材…')
+        task = _RefreshTask(self.store, category['id'], page['id'])
+        task.signals.completed.connect(self._refresh_finished)
+        self._refresh_task = task
+        self._refresh_pool.start(task)
+
+    @QtCore.Slot(object)
+    def _refresh_finished(self, outcome):
+        self._refreshing = False
+        self._refresh_task = None
+        self.refresh_button.setEnabled(True)
+        self.refresh_button.setToolTip('刷新当前页素材')
+        if self._closing:
+            self.close()
+            return
+        ok = isinstance(outcome, dict) and outcome.get('ok')
+        result = (outcome.get('result') if ok else None) or {}
+        if not ok:
+            self.notify('刷新失败：' + (outcome.get('error', '未知错误') if isinstance(outcome, dict) else '未知错误'), True)
+            self._resume_after_refresh()
+            return
+        added = result.get('added') or []
+        synced_revision = result.get('synced_revision')
+        if synced_revision is not None and synced_revision > self._synced_revision:
+            self._synced_revision = synced_revision
+        if not added:
+            self.notify('没有发现新素材，已是最新。')
+            self._resume_after_refresh()
+            return
+        if self._state_hash() == self._last_saved_hash:
+            self.state = deepcopy(self.store.state)
+            self._last_saved_hash = self._state_hash()
+            if synced_revision is not None:
+                self._synced_revision = max(self._synced_revision, synced_revision)
+            self.render_cards()
+        else:
+            self._merge_refresh_additions(deepcopy(self.store.state))
+            self.render_cards()
+            self.save_now()
+        self.notify('已导入 ' + str(len(added)) + ' 个新素材。')
+        self._resume_after_refresh()
+
+    def _merge_refresh_additions(self, store_state):
+        if not self._refresh_target:
+            return
+        category_id, page_id = self._refresh_target
+        local_category = next((item for item in self.state['categories'] if item['id'] == category_id), None)
+        store_category = next((item for item in store_state['categories'] if item['id'] == category_id), None)
+        if local_category is None or store_category is None:
+            return
+        local_page = next((item for item in local_category['pages'] if item['id'] == page_id), None)
+        store_page = next((item for item in store_category['pages'] if item['id'] == page_id), None)
+        if local_page is None or store_page is None:
+            return
+        existing = {item.get('id') for item in local_page.get('media', [])}
+        for card in store_page.get('media', []):
+            if card.get('id') not in existing:
+                local_page['media'].append(deepcopy(card))
+
+    def _resume_after_refresh(self):
+        if self._closing:
+            return
+        if self._refresh_save_pending and self._state_hash() != self._last_saved_hash:
+            self._refresh_save_pending = False
+            self.save_now()
+        if self.store.binding and (self._synced_revision != self.store.revision or self._after_sync or self._sync_again):
+            self._sync_again = False
+            self.sync_timer.start(100)
 
     def add_files(self, paths):
         page = self.current_page()
@@ -2104,6 +2251,10 @@ class NativeWindow(QtWidgets.QMainWindow):
         if self._importing:
             event.ignore()
             self.notify('正在导入…')
+            return
+        if self._refreshing:
+            event.ignore()
+            self.notify('正在刷新素材…')
             return
         if not self.save_now():
             self._closing = False
