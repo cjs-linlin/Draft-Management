@@ -1,5 +1,9 @@
 # 草稿箱
 
+## 工作流 CLI 与全局 Skill（2026-12-23）
+
+`build/cli_draftbox.py` 提供 `--list` 与 `--add-image --category ... --page ... --file ...`（走 `Storage.create_generated` 正规入库并同步到绑定 `草稿箱数据`，窗口运行时拒绝写入、不覆盖人工文件）。全局 Skill `~/.claude/skills/draft-workflow/`（`gen_img.py` + 空 `.env` 模板 + `SKILL.md`）打通「一句话生图入库」与「按页读取文字/素材生成大纲、HTML、PPT、Word 汇报到分类 `output/`」。详见[工作流记录](docs/draft-workflow-cli.md)。
+
 ## 主工作台卡片 UI 优化（2026-12-23）
 
 文字区与素材区统一为相同网格列数（宽屏均 5 列、窄屏同步降列），文字卡与素材卡同宽同高、上下对齐；文字卡保留多行正文预览与放大按钮。工作区背景 `#F3F4F6`、内容卡片纯白 + `1px solid #D8DCE3` 边框（hover `#8C95A6`），图片预览区 `#F8F9FB` 并带 `#ECEEF2` 分割线，新建占位卡为 `1.5px dashed #C5CBD6` + `#F8FAFC`。配色全部登记为 `theme-override.css` Token。实现与验证见[卡片 UI 记录](docs/workbench-cards-ui.md)。

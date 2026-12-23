@@ -6,6 +6,8 @@
 
 ## 项目约定
 
+- draft-workflow-001（2026-12-23）：`build/cli_draftbox.py` 为草稿箱轻量 CLI（标准库；`--list` 只读；`--add-image` 仅在草稿箱窗口关闭时通过 `Storage.create_generated` + `Storage.sync()` 正规入库并校验镜像哈希，不覆盖人工文件，冲突/运行中拒绝）。全局 Skill 位于 `C:\Users\Lenovo\.claude\skills\draft-workflow\`（`gen_img.py` 纯标准库读同目录 `.env`；`.env` 留空由用户填 Key，禁止读取/复用其他 skill 密钥；`SKILL.md` 定义生图入库与素材转汇报，汇报输出限分类 `output/`，不改素材与 `文字.txt`）。证据 docs/draft-workflow-cli.md。
+
 - desktop-ui-007（2026-12-23）：主工作台文字/素材统一 5 列网格（窄屏同步降列），同宽同高（`round(unit*3/4)+46`）、上下列对齐；工作区底色 #F3F4F6，卡片纯白 + `1px #D8DCE3` 边框、hover `#8C95A6`，图片预览底 `#F8F9FB`、底栏分割线 `#ECEEF2`，占位新建卡 `1.5px dashed #C5CBD6` + `#F8FAFC`。配色必须走 `theme-override.css` Token（新增后同步 `theme-spec.json` 摘要），禁止硬编码；1.5px 虚线由 `TextCard`/`MediaAddButton` 自绘。证据 docs/workbench-cards-ui.md。
 
 - desktop-ui-006（2026-12-23）：图片缩略图异步化，切页秒出占位。禁止在 GUI 线程同步解码原图；`thumbnails.py::ThumbnailManager` 用独立 QThreadPool 按桶尺寸后台缩放解码，内存 LRU（180 张/64MB）+ 磁盘缓存 `<data_dir>/thumbs/`（不入 `草稿箱数据/`），代次号取消防串图；`MediaCard` 构造零 IO；`select_page()` 单次保存且同页零写入。新增模块需在 `build/install-native.py` REQUIRED 登记；证据 docs/page-switch-thumbnails.md。
