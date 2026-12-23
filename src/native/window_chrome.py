@@ -95,6 +95,9 @@ class TitleBar(QtWidgets.QFrame):
 
     def attach_workbench(self, tabs_scroll, actions, action_buttons):
         self.tabs_scroll = tabs_scroll
+        # Global button padding must not enlarge 32px title-bar page controls.
+        tabs_scroll.widget().setStyleSheet(
+            'QPushButton#tab,QPushButton#selected {min-height:0;padding:0;}')
         self.actions = actions
         self._action_buttons = tuple(action_buttons)
         self.tabs_host_layout.addWidget(tabs_scroll)
@@ -134,18 +137,41 @@ class TitleBar(QtWidgets.QFrame):
         if self.tabs_scroll is not None:
             self.tabs_scroll.updateGeometry()
             self.tabs_host_layout.activate()
+            self._size_page_strip()
         self.tabs_host.updateGeometry()
         self.row.activate()
 
     def tabs_changed(self):
         if self.tabs_scroll is not None:
             self.tabs_scroll.updateGeometry()
+            self._size_page_strip()
         self.tabs_host_layout.invalidate()
         self.tabs_host.updateGeometry()
         self.row.activate()
 
+    def _size_page_strip(self):
+        """Reserve the real tab width; QScrollArea's cached host hint is 48px."""
+        if self.tabs_scroll is None:
+            return
+        canvas = self.tabs_scroll.widget()
+        layout = canvas.layout()
+        layout.invalidate()
+        layout.activate()
+        buttons = [layout.itemAt(i).widget() for i in range(layout.count())
+                   if layout.itemAt(i).widget() is not None]
+        wanted = (sum(control.width() for control in buttons)
+                  + max(0, len(buttons) - 1) * layout.spacing())
+        margins = self.row.contentsMargins()
+        available = (self.width() - margins.left() - margins.right()
+                     - self.brand.width() - self.actions_host.width()
+                     - self.divider_host.width() - self.controls_host.width() - 8)
+        width = max(0, min(wanted, available))
+        self.tabs_host.setFixedWidth(width)
+        self.tabs_scroll.setFixedWidth(width)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._size_page_strip()
         border = getattr(self, 'bottom_border', None)
         if border is not None:
             border.setGeometry(0, self.height() - 1, self.width(), 1)

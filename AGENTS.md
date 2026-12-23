@@ -2,7 +2,7 @@
 
 ## 通用研发规则
 
-执行本项目的研发任务前，先读取并遵循工作空间通用研发规则 `E:\AI-Workspace\AGENTS.md`。
+执行本项目的研发任务前，先读取并遵循工作空间通用研发规则 `D:\AI-Workspace\AGENTS.md`。
 
 ## 项目约定
 
@@ -60,3 +60,9 @@
 - 当前用户操作入口为本机 `pythonw.exe` + `folder_bridge.pyw`，禁止恢复会弹控制台的 PowerShell 协议入口。PS库仅用于安装/旧版本测试。
 - 用户不希望Agent操作桌面；本轮后续使用后台文件、进程和独立隐藏测试页处理。重开仅定位草稿箱独立ChromeProfile，正常关闭应用，不强制结束其他浏览器进程。
 - 测试数据使用 `tests/v2` 隔离目录及独立测试 IndexedDB。浏览器外部协议首次确认由用户操作，不替用户接受或关闭安全保护。
+
+## 本机项目统一
+
+- 固定三字简称：草稿箱；唯一研发目录：D:\AI-Workspace\Projects\草稿箱。
+- 本机应用和真实数据独立存放，目录整理不得覆盖草稿、设置或绑定。
+- 本机个人偏好文件 D:\AI-Workspace\Skills\ui-design\preferences\preferences.md 当前缺失，后续研发前需恢复读取。

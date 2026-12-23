@@ -19,6 +19,33 @@ class TitleBarTests(unittest.TestCase):
     setUp = fixture.WorkbenchIteration.setUp
     tearDown = fixture.WorkbenchIteration.tearDown
 
+    def test_page_tabs_and_add_are_visible_after_creation_and_rerender(self):
+        while len(self.window.current_category()['pages']) < 3:
+            self.window.new_page()
+        fixture.settle()
+        self.window.render_tabs()
+        fixture.settle()
+        viewport = self.window.tabs_scroll.viewport()
+        for index in range(4):
+            control = self.window.tabs_layout.itemAt(index).widget()
+            bounds = QtCore.QRect(control.mapTo(viewport, QtCore.QPoint()), control.size())
+            self.assertTrue(viewport.rect().contains(bounds),
+                            (control.accessibleName(), bounds, viewport.rect(),
+                             self.window.title_bar.tabs_host.size(), self.window.tabs_scroll.sizeHint(),
+                             self.window.tabs_canvas.size(), self.window.tabs_layout.sizeHint()))
+        add = self.window.tabs_layout.itemAt(3).widget()
+        self.assertEqual(add.accessibleName(), '新增页面')
+        QtTest.QTest.mouseClick(add, QtCore.Qt.MouseButton.LeftButton)
+        fixture.settle()
+        self.assertEqual(len(self.window.current_category()['pages']), 4)
+        self.assertEqual(len(self.store.state['categories'][0]['pages']), 4)
+        self.window.tabs_layout.itemAt(1).widget().click()
+        self.assertEqual(self.window.current_category()['activePage'],
+                         self.window.current_category()['pages'][1]['id'])
+        evidence = fixture.Path(__file__).resolve().parents[2] / 'output' / 'titlebar-fix'
+        evidence.mkdir(parents=True, exist_ok=True)
+        self.window.title_bar.grab().save(str(evidence / 'three-tabs-and-add.png'))
+
     def test_title_alignment_merged_controls_and_page_navigation_keep_header_visible(self):
         bar = self.window.title_bar
         workspace = self.window.findChild(QtWidgets.QFrame, 'workspace')
