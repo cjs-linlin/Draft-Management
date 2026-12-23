@@ -1,5 +1,9 @@
 # 草稿箱
 
+## 自定义文生图与通用文本 AI（2026-12-23）
+
+数据保存目录已固定为 `E:\AI-Workspace\Projects\草稿箱\草稿箱数据`（旧目录保留作只读备份，`.gitignore` 已忽略）。图片处理面板新增「文生图」Tab 与素材区「AI 生图」入口，接入自定义 OpenAI 兼容文生图渠道（BASE_URL / 模型自填透传）；设置页新增通用「文本 AI / 提示词模型（OpenAI 兼容）」分组（允许 http 内网地址、API Key 可留空），面板「AI 生成提示词」按钮结合所选风格预设扩写提示词或提炼当前页 `文字.txt`。实现与验证见[文生图与文本 AI 记录](docs/text-to-image-text-ai.md)。
+
 ## 新版 UI 预览
 
 新版四列文字／五列素材、收起展开、全文编辑及图片／设置全页已完成开发，2026-12-10已按用户授权同步正式原生安装版。图片风格文案、模型点击下拉、设置整行点击及分类中央小窗问题的验证见[本轮记录](docs/image-panel-feedback.md)。本机预览使用`output/ui-iteration-preview/草稿箱-新版预览.lnk`，独立数据保留；output不随Git上传。实施和测试见[新版UI记录](docs/ui-implementation.md)。

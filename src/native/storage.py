@@ -606,6 +606,45 @@ class Storage:
             return {"state": self.state, "revision": self.revision, "media_id": new["id"],
                     "storage_epoch": self.storage_epoch}
 
+    def create_generated(self, category_id, page_id, data, metadata):
+        """Append a generated image as a new media card on the target page."""
+        if (not isinstance(data, bytes) or not data
+                or len(data) > MAX_ASSET_BYTES or not isinstance(metadata, dict)):
+            raise ValidationError("生成图片参数无效")
+        if (not isinstance(metadata.get("mime_type"), str)
+                or not metadata["mime_type"].startswith("image/")
+                or not isinstance(metadata.get("extension"), str)
+                or not re.fullmatch(r"[A-Za-z0-9]{1,16}", metadata["extension"])
+                or any(type(metadata.get(key)) is not int or not 0 < metadata[key] <= 100_000
+                       for key in ("width", "height"))):
+            raise ValidationError("生成图片格式无效")
+        with self._save_lock:
+            with self._lock:
+                self._check()
+                state = deepcopy(self._state)
+            page = next((page for category in state["categories"] if category["id"] == category_id
+                         for page in category["pages"] if page["id"] == page_id), None)
+            if page is None:
+                raise StorageError("目标页面已不存在")
+            record = self._ingest(data, len(data))
+            _, _, _, records = self._snapshot()
+            number = 1
+            while any(card.get("title") == f"AI 生图 {number}" for card in page["media"]):
+                number += 1
+            extension = metadata["extension"].lower()
+            card = {"id": str(uuid.uuid4()), "name": f"AI-生图-{number}.{extension}",
+                    "title": f"AI 生图 {number}", "kind": "image", "type": metadata["mime_type"],
+                    "ext": extension, "size": len(data),
+                    "created": int(datetime.now(timezone.utc).timestamp() * 1000),
+                    "width": metadata["width"], "height": metadata["height"]}
+            page["media"].append(card)
+            cards = validate_state(state)
+            records[card["id"]] = record
+            self._verify_assets(cards, records, force_hash=False)
+            self._commit(state, {key: records[key] for key in cards})
+            return {"state": self.state, "revision": self.revision, "media_id": card["id"],
+                    "storage_epoch": self.storage_epoch}
+
     def _read_manifest(self, root: Path, check_paths=True):
         _no_links(root)
         if not root.is_dir():

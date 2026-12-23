@@ -18,16 +18,20 @@ try:
     from .ai_config import style_entries, style_prompt
     from .ui_controls import ComboBox
     from .interaction_feedback import TruncatedTooltip, FeedbackMenu
-    from .image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
+    from .image_platforms import (PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
+                                  PROVIDER_MODELS, reference_limits)
     from .volcengine_images import build_prompt
+    from .openai_text import build_messages as build_prompt_messages
 except ImportError:
     from ui import Modal, button, icon_button, STYLE
     from app_settings import RATIO_CHOICES
     from ai_config import style_entries, style_prompt
     from ui_controls import ComboBox
     from interaction_feedback import TruncatedTooltip, FeedbackMenu
-    from image_platforms import PROVIDER_CHOICES, PROVIDER_MODELS, reference_limits
+    from image_platforms import (PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
+                                 PROVIDER_MODELS, reference_limits)
     from volcengine_images import build_prompt
+    from openai_text import build_messages as build_prompt_messages
 
 
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
@@ -197,6 +201,7 @@ class _ImageStage(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self.image = QtGui.QPixmap()
+        self.placeholder = '无法预览图片'
         self.setMinimumSize(0, 80)
         self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Expanding)
         self.setAcceptDrops(True)
@@ -211,7 +216,7 @@ class _ImageStage(QtWidgets.QWidget):
         painter.drawRoundedRect(self.rect(), 12, 12)
         painter.setPen(QtGui.QColor('#606979'))
         if self.image.isNull():
-            painter.drawText(self.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, '无法预览图片')
+            painter.drawText(self.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, self.placeholder)
             return
         rect = self.rect().adjusted(8, 8, -8, -8)
         size = self.image.size().scaled(rect.size(), QtCore.Qt.AspectRatioMode.KeepAspectRatio)
@@ -245,18 +250,25 @@ class AIImageDialog(Modal):
     save_requested = QtCore.Signal(str, object, dict)
     settings_requested = QtCore.Signal(str)
 
-    def __init__(self, owner, target: dict, original_bytes: bytes, settings_store, client):
+    def __init__(self, owner, target: dict, original_bytes: bytes, settings_store, client,
+                 text_client=None, initial_mode=None):
         super().__init__(owner, '图片处理', full_page=True)
+        self.owner = owner
         self.setStyleSheet(STYLE + AI_STYLE)
         self.target = deepcopy(target)
         self.original_bytes = bytes(original_bytes)
         self.settings_store, self.client = settings_store, client
+        self.text_client = text_client
         self._provider_id='volcengine'
         self._capability_error=''
         self._loading_models=False
         self.busy = False
         self.session_active = True
         self.mode = 'beautify'
+        self._prompt_operation = None
+        self._prompt_connections = []
+        self._prompt_busy = False
+        self._prompt_token = 0
         self.style_id = 'enhance'
         self.references: list[_Reference] = []
         self._reference_jobs = {}
@@ -304,7 +316,14 @@ class AIImageDialog(Modal):
         self.panel_layout.setStretch(1, 1)
         self._build_stage()
         self._build_tools()
+        if initial_mode in ('beautify', 'reference', 'text2img'):
+            self.mode = initial_mode
+        elif not self.original_bytes:
+            self.mode = 'text2img'
+        for key, control in self.mode_buttons.items():
+            control.setChecked(key == self.mode)
         self.reload_settings()
+        self._apply_mode_visibility()
         self._refresh_preview()
         app = QtWidgets.QApplication.instance()
         app.installEventFilter(self)
@@ -360,7 +379,7 @@ class AIImageDialog(Modal):
         modes.setSpacing(5)
         self.mode_group = QtWidgets.QButtonGroup(self)
         self.mode_buttons = {}
-        for mode, text in [('beautify', '美化'), ('reference', '参考生图')]:
+        for mode, text in [('beautify', '美化'), ('reference', '参考生图'), ('text2img', '文生图')]:
             control = button(text, 'aiChoice')
             control.setCheckable(True)
             control.setChecked(mode == self.mode)
@@ -423,8 +442,16 @@ class AIImageDialog(Modal):
         ratio_row.addWidget(self.ratio)
         ratio_row.addStretch()
         layout.addLayout(ratio_row)
+        prompt_heading = QtWidgets.QHBoxLayout()
+        prompt_heading.setSpacing(6)
         self.prompt_label = QtWidgets.QLabel('提示词', objectName='aiLabel')
-        layout.addWidget(self.prompt_label)
+        prompt_heading.addWidget(self.prompt_label)
+        prompt_heading.addStretch()
+        self.prompt_ai_button = button('AI 生成提示词', 'minor', self.generate_prompt)
+        self.prompt_ai_button.setAccessibleName('AI 生成提示词')
+        self.prompt_ai_button.setToolTip('按所选风格预设，扩写提示词或提炼当前页文字')
+        prompt_heading.addWidget(self.prompt_ai_button)
+        layout.addLayout(prompt_heading)
         self.prompt = _PromptEdit(self)
         self.prompt.setPlaceholderText('描述画面或希望的调整…')
         self.prompt.setAccessibleName('AI图片提示词')
@@ -522,19 +549,39 @@ class AIImageDialog(Modal):
             model, ratio = self.model.currentText(), self.ratio.currentData()
         else:
             self._provider_id = self._settings.get('selected_provider', 'volcengine')
+            allowed = [key for key, _label in self._providers_for_mode()]
+            if self._provider_id not in allowed:
+                self._provider_id = allowed[0]
+            self._merge_provider_profile()
             model = ratio = None
         self._reload_styles()
-        blocker = QtCore.QSignalBlocker(self.provider_selector)
-        self.provider_selector.setCurrentIndex(self.provider_selector.findData(self._provider_id))
-        del blocker
+        self._populate_providers()
         self._load_models(model, ratio)
+        self._apply_mode_visibility()
+
+    def _providers_for_mode(self, mode=None):
+        return TEXT_PROVIDER_CHOICES if (mode or self.mode) == 'text2img' else PROVIDER_CHOICES
+
+    def _merge_provider_profile(self):
+        profiles = self._settings.get('profiles', {})
+        if isinstance(profiles, dict) and self._provider_id in profiles:
+            self._settings.update(deepcopy(profiles[self._provider_id]))
+
+    def _populate_providers(self):
+        blocker = QtCore.QSignalBlocker(self.provider_selector)
+        self.provider_selector.clear()
+        for key, label in self._providers_for_mode():
+            self.provider_selector.addItem(label, key)
+        index = self.provider_selector.findData(self._provider_id)
+        self.provider_selector.setCurrentIndex(max(0, index))
+        del blocker
 
     def _load_models(self, model=None, ratio=None):
         self._loading_models = True
         self.model.clear()
         choices = [self._settings.get('generation_model', ''), self._settings.get('refinement_model', '')]
         if self._provider_id != 'volcengine':
-            choices += PROVIDER_MODELS[self._provider_id]
+            choices += PROVIDER_MODELS.get(self._provider_id, [])
         selected = self._default_model() if model is None else model
         # A suspended image session can retain an ID removed from settings.
         # Keep that complete ID selectable until the session ends.
@@ -570,6 +617,15 @@ class AIImageDialog(Modal):
     def _apply_model_limits(self,*_):
         if self._loading_models:return
         old=self._capability_error
+        if self.mode == 'text2img':
+            self._capability_error=''
+            self.ratio.setEnabled(not self.busy)
+            self.ratio.setToolTip('')
+            if hasattr(self,'choose_references_button'):
+                self.choose_references_button.setEnabled(False)
+            if old and getattr(self,'_status_text','')==old:self._set_status('')
+            self._refresh_actions()
+            return
         try:
             limits=reference_limits(self._provider_id,self.model.currentText().strip())
             error=('最多可上传'+str(limits['max_images'])+'张参考图，请移除多余图片'
@@ -594,11 +650,48 @@ class AIImageDialog(Modal):
             return self._settings['refinement_model']
         return self._settings.get('generation_model', '')
 
+    def _apply_mode_visibility(self):
+        text = self.mode == 'text2img'
+        if hasattr(self, 'refs_canvas'):
+            self.refs_canvas.setVisible(not text)
+        if hasattr(self, 'prompt_ai_button'):
+            self.prompt_ai_button.setVisible(text)
+            self._refresh_prompt_ai_button()
+        if hasattr(self, 'compare_button'):
+            self.compare_button.setVisible(not text)
+        self._apply_layout()
+
+    def _refresh_prompt_ai_button(self):
+        if not hasattr(self, 'prompt_ai_button'):
+            return
+        busy = self._prompt_busy or self.busy or not self.session_active
+        self.prompt_ai_button.setEnabled(not busy)
+        self.prompt_ai_button.setText('生成中…' if self._prompt_busy else 'AI 生成提示词')
+
     def _set_mode(self, mode):
+        if mode not in ('beautify', 'reference', 'text2img') or mode == self.mode:
+            return
+        if self.busy or self._commit_pending:
+            for key, control in self.mode_buttons.items():
+                control.setChecked(key == self.mode)
+            return
         self.mode = mode
         self.reference_label.setText('主参考图' if mode == 'reference' else '参考图')
-        self.model.setCurrentText(self._default_model())
+        allowed = [key for key, _label in self._providers_for_mode()]
+        if self._provider_id not in allowed:
+            stored = self._settings.get('selected_provider', '')
+            self._provider_id = allowed[0]
+            if mode != 'text2img' and stored in allowed:
+                self._provider_id = stored
+            self._merge_provider_profile()
+            self._populate_providers()
+            self._load_models()
+        else:
+            self.model.setCurrentText(self._default_model())
+        self._apply_mode_visibility()
         self._render_references()
+        self._refresh_preview()
+        self._refresh_actions()
 
     def _set_status(self, text='', error=False):
         self._status_text=str(text)[:300]
@@ -626,16 +719,18 @@ class AIImageDialog(Modal):
             control.setEnabled(not busy)
         self._render_references()
         self._apply_model_limits()
+        self._refresh_prompt_ai_button()
         self._refresh_actions()
 
     def generate(self):
         if not self.session_active or self.busy or self._commit_pending:
             return
-        if self._reference_jobs:
+        if self.mode != 'text2img' and self._reference_jobs:
             self._set_status('正在读取参考图')
             return
         self._apply_model_limits()
         if self._capability_error:return
+        text_mode = self.mode == 'text2img'
         try:
             if not self.settings_store.has_api_key(self._provider_id):
                 self._set_status('请先配置API Key', True)
@@ -646,10 +741,17 @@ class AIImageDialog(Modal):
             if not model:
                 self._set_status('请选择模型', True)
                 return
-            images = [self.original_bytes] + [ref.data for ref in self.references]
-            if any(len(data) > MAX_IMAGE_BYTES for data in images) or sum(map(len, images)) > MAX_REQUEST_BYTES:
-                self._set_status('单图上限30MiB，合计上限96MiB', True)
-                return
+            if text_mode:
+                if not str(config.get('api_endpoint', '')).strip():
+                    self._set_status('请先在AI设置中填写BASE_URL', True)
+                    self.settings_requested.emit('ai')
+                    return
+                images = []
+            else:
+                images = [self.original_bytes] + [ref.data for ref in self.references]
+                if any(len(data) > MAX_IMAGE_BYTES for data in images) or sum(map(len, images)) > MAX_REQUEST_BYTES:
+                    self._set_status('单图上限30MiB，合计上限96MiB', True)
+                    return
             prompt = build_prompt(self.mode, self.prompt.toPlainText(), style_prompt(config,self.style_id))
             operation = self.client.generate(endpoint=config['api_endpoint'], api_key=self.settings_store.get_api_key(self._provider_id),
                                              model=model, prompt=prompt, images=images, ratio=self.ratio.currentData(),provider=self._provider_id)
@@ -698,6 +800,9 @@ class AIImageDialog(Modal):
         self._disconnect_operation()
         self._operation = None
         self._set_busy(False)
+        if (self._candidate is not None and self._candidate_mode == 'text2img'
+                and not self._candidate_saved):
+            self._request_save('create')
 
     def _disconnect_operation(self):
         connections, self._operation_connections = self._operation_connections, []
@@ -711,7 +816,11 @@ class AIImageDialog(Modal):
         if (not self.session_active or self.busy or self._candidate is None or
                 self._candidate_saved or self._commit_pending):
             return
-        if action not in ('new','overwrite'):
+        if action not in ('new','overwrite','create'):
+            return
+        if action == 'create' and self._candidate_mode != 'text2img':
+            return
+        if action != 'create' and self._candidate_mode == 'text2img':
             return
         self._commit_pending = True
         self._refresh_actions()
@@ -733,14 +842,16 @@ class AIImageDialog(Modal):
 
     def _refresh_actions(self):
         has_result = self._candidate is not None
+        text = self.mode == 'text2img'
         enabled = has_result and not (self.busy or self._commit_pending or self._candidate_saved)
         for control in (self.overwrite_button,self.add_button):
-            control.setVisible(has_result)
+            control.setVisible(has_result and not text)
             control.setEnabled(enabled)
         self.compare_button.setEnabled(has_result)
+        self.compare_button.setVisible(not text)
         self.result_button.setVisible(has_result)
-        self.stage_actions.setVisible(has_result and not self._active_tools)
-        self.tool_actions.setVisible(has_result and self._active_tools)
+        self.stage_actions.setVisible(has_result and not text and not self._active_tools)
+        self.tool_actions.setVisible(has_result and not text and self._active_tools)
         self.generate_button.setObjectName('' if has_result else 'primary')
         self.generate_button.style().unpolish(self.generate_button)
         self.generate_button.style().polish(self.generate_button)
@@ -771,9 +882,15 @@ class AIImageDialog(Modal):
             self.compare_button.setChecked(self._compare_before_press)
 
     def _refresh_preview(self, *_):
-        original = self._candidate is None or self._compare_pressed or self.compare_button.isChecked()
+        text = self.mode == 'text2img'
+        original = self._candidate is None or self._compare_pressed or (not text and self.compare_button.isChecked())
         self.preview.image = self._original_pixmap if original else self._result_pixmap
-        self.preview_label.setText('原图' if original else '生成结果')
+        if text:
+            self.preview.placeholder = '文生图结果将在这里显示'
+            self.preview_label.setText('' if original else '生成结果')
+        else:
+            self.preview.placeholder = '无法预览图片'
+            self.preview_label.setText('原图' if original else '生成结果')
         self.result_button.setChecked(not original)
         self.preview.update()
 
@@ -1025,8 +1142,14 @@ class AIImageDialog(Modal):
         self.tools_layout.setContentsMargins(margin, margin, margin, margin)
         preview_margins = (12, 12, 12, 12) if compact else (24, 24, 24, 20)
         self.stage_layout.setContentsMargins(*preview_margins)
+        text_mode = self.mode == 'text2img'
         for label in (self.reference_label, self.parameters_label, self.prompt_label):
-            label.setVisible(not compact)
+            label.setVisible(not compact and not (text_mode and label is self.reference_label))
+        if hasattr(self, 'refs_canvas') and text_mode:
+            self.refs_canvas.setVisible(False)
+        if hasattr(self, 'prompt_ai_button'):
+            self.prompt_ai_button.setVisible(text_mode)
+        self._refresh_prompt_ai_button()
         actions = self.tool_save_row if expanded else self.stage_save_row
         for control in (self.overwrite_button, self.add_button):
             if actions.indexOf(control) < 0:
@@ -1037,6 +1160,88 @@ class AIImageDialog(Modal):
         self._resize_references()
         self._refresh_actions()
         self._update_stage_status()
+
+    def _prompt_client(self):
+        if self.text_client is None:
+            try:
+                from .openai_text import TextClient
+            except ImportError:
+                from openai_text import TextClient
+            self.text_client = TextClient(self, allow_loopback_http=bool(getattr(self.owner, 'test_mode', False)))
+        return self.text_client
+
+    def generate_prompt(self):
+        if not self.session_active or self._prompt_busy or self.busy or self.mode != 'text2img':
+            return
+        existing = self.prompt.toPlainText().strip()
+        source = existing
+        if not existing:
+            getter = getattr(self.owner, 'page_text_for_ai', None)
+            source = ''
+            if callable(getter):
+                try:
+                    source = (getter(self.target.get('category_id'), self.target.get('page_id')) or '').strip()
+                except Exception:
+                    source = ''
+            if not source:
+                self._set_status('当前页没有文字，请先输入提示词或添加文字卡片', True)
+                return
+        try:
+            api_key = self.settings_store.get_api_key('text_ai')  # optional; empty omits Authorization
+            config = self._settings.get('text_ai') or {}
+            endpoint = str(config.get('api_endpoint', '')).strip()
+            model = str(config.get('model', '')).strip()
+            if not endpoint or not model:
+                self._set_status('请先完善文本 AI 设置', True)
+                self.settings_requested.emit('ai')
+                return
+            messages = build_prompt_messages(style_prompt(self._settings, self.style_id), source, bool(existing))
+            operation = self._prompt_client().complete(endpoint=endpoint, api_key=api_key,
+                                                         model=model, messages=messages)
+        except Exception:
+            self._set_status('无法调用文本 AI，请检查AI设置', True)
+            return
+        self._prompt_token += 1
+        token = self._prompt_token
+        self._prompt_operation = operation
+        self._prompt_busy = True
+        self._refresh_prompt_ai_button()
+        self._set_status('正在生成提示词')
+        callbacks = [(operation.succeeded, lambda text: self._prompt_generated(token, text)),
+                     (operation.failed, lambda message: self._prompt_failed(token, message)),
+                     (operation.finished, lambda: self._prompt_finished(token))]
+        self._prompt_connections = callbacks
+        for signal, callback in callbacks:
+            signal.connect(callback)
+
+    def _disconnect_prompt(self):
+        connections, self._prompt_connections = self._prompt_connections, []
+        for signal, callback in connections:
+            try:
+                signal.disconnect(callback)
+            except (RuntimeError, TypeError):
+                pass
+
+    def _prompt_generated(self, token, text):
+        if not self.session_active or token != self._prompt_token:
+            return
+        if not isinstance(text, str) or not text.strip():
+            self._set_status('文本 AI 未返回有效提示词', True)
+            return
+        self.prompt.setPlainText(text.strip())
+        self._set_status('提示词已生成，请确认后点击生成')
+
+    def _prompt_failed(self, token, message):
+        if self.session_active and token == self._prompt_token:
+            self._set_status(message or '提示词生成失败', True)
+
+    def _prompt_finished(self, token):
+        if not self.session_active or token != self._prompt_token:
+            return
+        self._disconnect_prompt()
+        self._prompt_operation = None
+        self._prompt_busy = False
+        self._refresh_prompt_ai_button()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1052,10 +1257,16 @@ class AIImageDialog(Modal):
             return
         self.session_active = False
         self._generation_token += 1
+        self._prompt_token += 1
         operation, self._operation = self._operation, None
         self._disconnect_operation()
         if operation is not None:
             operation.cancel()
+        prompt_operation, self._prompt_operation = self._prompt_operation, None
+        self._disconnect_prompt()
+        if prompt_operation is not None:
+            prompt_operation.cancel()
+        self._prompt_busy = False
         self.busy = False
         if self._filter_installed:
             QtWidgets.QApplication.instance().removeEventFilter(self)

@@ -29,7 +29,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(value["default_ratio"], "original")
         self.assertEqual(value["default_beautify_save"], "new")
         self.assertEqual(value["refinement_model"], "")
-        self.assertEqual(value["version"], 3)
+        self.assertEqual(value["version"], 4)
         self.assertEqual(value["styles"], DEFAULT_STYLES)
         self.assertEqual([x[0] for x in STYLE_PRESETS],
                          ["enhance", "minimal", "soft_light", "commercial", "illustration", "none"])
@@ -145,7 +145,7 @@ class SettingsTests(unittest.TestCase):
         before = self.store.path.read_bytes()
         loaded = AppSettings(self.root)
         self.assertTrue(loaded.load_error)
-        self.assertEqual(loaded.snapshot()["version"], 3)
+        self.assertEqual(loaded.snapshot()["version"], 4)
         with self.assertRaises(SettingsError):
             loaded.update({})
         self.assertEqual(self.store.path.read_bytes(), before)
@@ -156,7 +156,7 @@ class SettingsTests(unittest.TestCase):
         self.store.update({}, api_key=key)
         disk = json.loads(self.store.path.read_text(encoding="utf-8"))
         value = {key: value for key, value in self.store.snapshot().items()
-                 if key not in ("profiles", "selected_provider", "style_prompts")}
+                 if key not in ("profiles", "selected_provider", "style_prompts", "text_ai")}
         value["version"] = version
         value["api_endpoint"] = "https://synthetic.invalid/custom/images"
         value["generation_model"] = "synthetic-deployment-id"
@@ -175,7 +175,7 @@ class SettingsTests(unittest.TestCase):
         loaded = AppSettings(self.root)
         self.assertFalse(loaded.load_error)
         snapshot = loaded.snapshot()
-        self.assertEqual(snapshot["version"], 3)
+        self.assertEqual(snapshot["version"], 4)
         self.assertEqual([item["name"] for item in snapshot["styles"]],
                          [name for _key, name, _prompt in STYLE_PRESETS[:-1]])
         self.assertEqual(style_prompt(snapshot, "enhance"), old["style_prompts"]["enhance"])
@@ -188,7 +188,7 @@ class SettingsTests(unittest.TestCase):
                           side_effect=AssertionError("migration must retain ciphertext")):
             loaded.update({"always_on_top": True})
         saved = json.loads(loaded.path.read_bytes())
-        self.assertEqual(saved["version"], 3)
+        self.assertEqual(saved["version"], 4)
         self.assertNotIn("style_prompts", saved)
         self.assertNotIn("protected_api_key", saved)
         self.assertEqual(saved["protected_api_keys"]["volcengine"], old["protected_api_key"])
@@ -330,12 +330,12 @@ class MultiProviderSettingsTests(unittest.TestCase):
     def test_schema3_disk_shape_and_detached_secret_free_compatibility_snapshot(self):
         keys = self.seed_keys()
         disk = json.loads(self.store.path.read_bytes())
-        self.assertEqual(disk["version"], 3)
+        self.assertEqual(disk["version"], 4)
         self.assertEqual(disk["profiles"], default_profiles())
-        self.assertEqual(set(disk["protected_api_keys"]), set(keys))
+        self.assertEqual(set(disk["protected_api_keys"]), set(keys) | {"openai_compat", "text_ai"})
         self.assertFalse({"api_endpoint", "generation_model", "refinement_model",
                           "protected_api_key", "style_prompts"}.intersection(disk))
-        self.assertEqual(set(app_settings.DEFAULTS["profiles"]), set(keys))
+        self.assertEqual(set(app_settings.DEFAULTS["profiles"]), set(keys) | {"openai_compat"})
         self.assertEqual(app_settings.DEFAULTS["generation_model"],
                          default_profiles()["volcengine"]["generation_model"])
         for provider in keys:
@@ -350,7 +350,8 @@ class MultiProviderSettingsTests(unittest.TestCase):
                 self.assertNotIn(key, repr(snapshot))
                 self.assertNotIn(key.encode(), self.store.path.read_bytes())
             for ciphertext in disk["protected_api_keys"].values():
-                self.assertNotIn(ciphertext, repr(snapshot))
+                if ciphertext:
+                    self.assertNotIn(ciphertext, repr(snapshot))
             loaded = AppSettings(self.root)
             self.assert_keys(loaded, keys)
             self.assertEqual(loaded.snapshot()["profiles"], default_profiles())
@@ -395,7 +396,7 @@ class MultiProviderSettingsTests(unittest.TestCase):
         self.store.path.write_text(json.dumps(value), encoding="utf-8")
         loaded = AppSettings(self.root)
         self.assertFalse(loaded.load_error)
-        for provider in ciphertexts:
+        for provider in ("volcengine", "minimax", "siliconflow"):
             with self.assertRaises(SettingsError):
                 loaded.get_api_key(provider)
         before = loaded.path.read_bytes()
@@ -582,7 +583,7 @@ class MultiProviderSettingsTests(unittest.TestCase):
         self.assertFalse(loaded.load_error)
         snapshot = loaded.snapshot()
         self.assertEqual(snapshot["styles"], old["styles"])
-        self.assertEqual(snapshot["version"], 3)
+        self.assertEqual(snapshot["version"], 4)
         for field in ("api_endpoint", "generation_model", "refinement_model"):
             self.assertEqual(snapshot[field], old[field])
             self.assertEqual(snapshot["profiles"]["volcengine"][field], old[field])
@@ -604,7 +605,7 @@ class MultiProviderSettingsTests(unittest.TestCase):
         loaded = AppSettings(self.root)
         loaded.update({"selected_provider": "minimax"}, api_keys={"minimax": "synthetic-new-minimax"})
         disk = json.loads(loaded.path.read_bytes())
-        self.assertEqual(disk["version"], 3)
+        self.assertEqual(disk["version"], 4)
         self.assertEqual(disk["protected_api_keys"]["volcengine"], old["protected_api_key"])
         self.assert_keys(AppSettings(self.root), {"volcengine": key, "minimax": "synthetic-new-minimax",
                                                 "siliconflow": ""})
@@ -655,7 +656,8 @@ class MultiProviderSettingsTests(unittest.TestCase):
                           side_effect=AssertionError("must retain existing ciphertext")):
             loaded.update({})
         saved = json.loads(loaded.path.read_bytes())
-        self.assertEqual(saved["protected_api_keys"], {"volcengine": ciphertext, "minimax": "", "siliconflow": ""})
+        self.assertEqual(saved["protected_api_keys"], {"volcengine": ciphertext, "minimax": "", "siliconflow": "",
+                                                          "openai_compat": "", "text_ai": ""})
 
     def test_multi_provider_concurrent_stale_stores_cannot_drop_other_credentials(self):
         keys = self.seed_keys()

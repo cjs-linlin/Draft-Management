@@ -13,7 +13,7 @@ try:
     from .ui_controls import CheckBox, ComboBox, SegmentedChoice, SettingsPageHeader, StatusPill
     from .ui_baseline import pixels
     from .interaction_feedback import install_list_feedback
-    from .image_platforms import PROVIDER_CHOICES, default_profiles
+    from .image_platforms import ALL_PROVIDER_CHOICES, default_profiles
     from .ui import Modal, button, HIDDEN_BAR
 except ImportError:
     from app_settings import RATIO_CHOICES, SettingsError
@@ -21,7 +21,7 @@ except ImportError:
     from ui_controls import CheckBox, ComboBox, SegmentedChoice, SettingsPageHeader, StatusPill
     from ui_baseline import pixels
     from interaction_feedback import install_list_feedback
-    from image_platforms import PROVIDER_CHOICES, default_profiles
+    from image_platforms import ALL_PROVIDER_CHOICES, default_profiles
     from ui import Modal, button, HIDDEN_BAR
 
 
@@ -40,7 +40,10 @@ class SettingsDialog(Modal):
         self.values = deepcopy(self.store.snapshot())
         self._profiles=deepcopy(self.values.get('profiles',default_profiles()))
         self._provider_id=self.values.get('selected_provider','volcengine')
-        self._key_drafts={key:None for key,_ in PROVIDER_CHOICES}
+        self._key_drafts={key:None for key,_ in ALL_PROVIDER_CHOICES}
+        self._text_ai_key_draft = None
+        self._clear_text_ai_key = False
+        self._text_ai_probe = None
         self._alive = True
         self._probe = None
         self._clear_key = False
@@ -313,7 +316,7 @@ class SettingsDialog(Modal):
 
     def _build_ai(self):
         page=self._page('ai')
-        self.provider_selector=self._combo(PROVIDER_CHOICES,self._provider_id)
+        self.provider_selector=self._combo(ALL_PROVIDER_CHOICES,self._provider_id)
         self.provider_selector.setAccessibleName('API平台')
         self.provider_selector.setFixedWidth(pixels('l5-select-width'))
         self._add_group(page,'ai',self._field('服务商/平台',self.provider_selector))
@@ -349,10 +352,80 @@ class SettingsDialog(Modal):
         self.probe_status.setMinimumWidth(0)
         self.probe_status.setWordWrap(True)
         self.probe_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        self._build_text_ai(page)
         page.addWidget(self.probe_status)
         page.addStretch()
         self._load_provider()
         self.provider_selector.currentIndexChanged.connect(self._change_provider)
+
+    def _build_text_ai(self, page):
+        text_ai = self.values.get('text_ai', {}) or {}
+        container = QtWidgets.QWidget(objectName='settingsGroup')
+        container.setMinimumWidth(0)
+        container.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+        layout = QtWidgets.QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(pixels('l5-label-gap'))
+        caption = QtWidgets.QLabel('文本 AI / 提示词模型（OpenAI 兼容）', objectName='settingsSection')
+        layout.addWidget(caption)
+        top, top_row = self._row()
+        self.text_ai_endpoint = self._line(text_ai.get('api_endpoint', ''))
+        self.text_ai_endpoint.setCursorPosition(0)
+        self.text_ai_model = self._line(text_ai.get('model', ''))
+        top_row.addWidget(self._field('Endpoint（OpenAI 兼容）', self.text_ai_endpoint), 1)
+        top_row.addWidget(self._field('模型', self.text_ai_model), 1)
+        layout.addWidget(top)
+        bottom, bottom_row = self._row()
+        key_box, key_row = self._row()
+        self.text_ai_key = self._line(placeholder='已保存' if self.store.has_api_key('text_ai') else '输入 API Key（可留空）')
+        self.text_ai_key.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
+        self.text_ai_key.setMaxLength(4096)
+        self.text_ai_key.textEdited.connect(lambda _: setattr(self, '_clear_text_ai_key', False))
+        key_row.addWidget(self.text_ai_key, 1)
+        self.text_ai_probe_button = button('测试连接', callback=self.test_text_ai_connection)
+        key_row.addWidget(self.text_ai_probe_button)
+        key_row.addWidget(button('清除', callback=self.clear_text_ai_key))
+        bottom_row.addWidget(self._field('API Key（可留空）', key_box), 1)
+        layout.addWidget(bottom)
+        self.text_ai_probe_status = QtWidgets.QLabel(objectName='settingsHint')
+        self.text_ai_probe_status.setMinimumWidth(0)
+        self.text_ai_probe_status.setWordWrap(True)
+        self.text_ai_probe_status.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored, QtWidgets.QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.text_ai_probe_status)
+        self._add_group(page, 'ai', container)
+
+    def clear_text_ai_key(self):
+        self._clear_text_ai_key = True
+        self._text_ai_key_draft = ''
+        self.text_ai_key.clear()
+        self.text_ai_key.setPlaceholderText('保存后清除')
+
+    def test_text_ai_connection(self):
+        if self._text_ai_probe:
+            return
+        try:
+            key = ('' if self._clear_text_ai_key else
+                   (self.text_ai_key.text().strip() or self.store.get_api_key('text_ai')))
+            self.text_ai_probe_button.setEnabled(False)
+            self.text_ai_probe_status.setText('文本 AI：正在检测…')
+            operation = self.owner.text_ai_client.probe(endpoint=self.text_ai_endpoint.text().strip(), api_key=key)
+            self._text_ai_probe = operation
+            def success(result):
+                if self._alive:
+                    self.text_ai_probe_status.setText('文本 AI：' + ('连接正常，鉴权通过。' if result.get('authenticated') else '服务可达，鉴权未确认。'))
+            def failure(message):
+                if self._alive:
+                    self.text_ai_probe_status.setText('文本 AI：' + str(message))
+            def finish():
+                self._text_ai_probe = None
+                if self._alive:
+                    self.text_ai_probe_button.setEnabled(True)
+            operation.succeeded.connect(success)
+            operation.failed.connect(failure)
+            operation.finished.connect(finish)
+        except Exception:
+            self.text_ai_probe_button.setEnabled(True)
+            self.text_ai_probe_status.setText('文本 AI：无法检测，请检查配置。')
 
     def _stash_provider(self):
         self._profiles[self._provider_id]={
@@ -599,15 +672,15 @@ class SettingsDialog(Modal):
                 return
             self.probe_button.setEnabled(False)
             self.provider_selector.setEnabled(False)
-            self.probe_status.setText('正在检测…')
+            self.probe_status.setText('平台：正在检测…')
             operation=self.owner.image_client.probe(endpoint=self.endpoint.text().strip(),api_key=key,provider=self._provider_id)
             self._probe=operation
             def success(result):
                 if self._alive:
-                    self.probe_status.setText('连接正常，鉴权通过。' if result.get('authenticated') else '服务可达，鉴权未确认。')
+                    self.probe_status.setText('平台：' + ('连接正常，鉴权通过。' if result.get('authenticated') else '服务可达，鉴权未确认。'))
             def failure(message):
                 if self._alive:
-                    self.probe_status.setText(str(message))
+                    self.probe_status.setText('平台：' + str(message))
             def finish():
                 self._probe=None
                 if self._alive:
@@ -619,7 +692,7 @@ class SettingsDialog(Modal):
         except Exception:
             self.probe_button.setEnabled(True)
             self.provider_selector.setEnabled(True)
-            self.probe_status.setText('无法检测，请检查配置。')
+            self.probe_status.setText('平台：无法检测，请检查配置。')
 
     def save(self):
         self._flush_style()
@@ -632,12 +705,19 @@ class SettingsDialog(Modal):
             'paste_image_naming':self.naming.currentData(),
             'selected_provider':self._provider_id,
             'profiles':self._profiles,
+            'text_ai':{'api_endpoint':self.text_ai_endpoint.text().strip(),
+                        'model':self.text_ai_model.text().strip()},
             'default_ratio':self.ratio.currentData(),
             'default_beautify_save':self.beautify_save.currentData(),
             'styles':self.styles,
         }
+        api_keys=dict(self._key_drafts)
+        if self._clear_text_ai_key:
+            api_keys['text_ai']=''
+        elif self.text_ai_key.text().strip():
+            api_keys['text_ai']=self.text_ai_key.text().strip()
         try:
-            self.store.update(changes,api_keys=self._key_drafts)
+            self.store.update(changes,api_keys=api_keys)
             self.owner.apply_settings()
         except SettingsError as exc:
             self.show_error(str(exc))
@@ -653,8 +733,14 @@ class SettingsDialog(Modal):
         if self._probe:
             self._probe.cancel()
             self._probe=None
+        if self._text_ai_probe:
+            self._text_ai_probe.cancel()
+            self._text_ai_probe=None
         # Clear transient text without changing the persisted encrypted Key.
         if hasattr(self,'api_key'):
             self.api_key.clear()
+        if hasattr(self,'text_ai_key'):
+            self.text_ai_key.clear()
         self._key_drafts.clear()
+        self._text_ai_key_draft=None
         super().done(result)

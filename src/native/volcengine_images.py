@@ -18,7 +18,8 @@ from PySide6.QtCore import (QBuffer, QByteArray, QIODevice, QObject, QRunnable,
 from PySide6.QtGui import QImageReader
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-from image_platforms import PROVIDER_DEFAULTS, reference_limits
+from image_platforms import (ALL_PROVIDER_DEFAULTS, PROVIDER_DEFAULTS,
+                             TEXT_IMAGE_SIZES, reference_limits)
 
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
 MAX_INPUT_BYTES = 96 * 1024 * 1024
@@ -59,13 +60,34 @@ class GeneratedImage:
 
 
 def build_prompt(mode: str, user_prompt: str, style_prompt: str) -> str:
-    if mode not in ("beautify", "reference"):
+    if mode not in ("beautify", "reference", "text2img"):
         raise ValueError("图片模式无效。")
     if not isinstance(user_prompt, str) or not isinstance(style_prompt, str):
         raise ValueError("图片提示内容无效。")
     instruction = ("以第一张图片为原图进行美化，保留主体特征、构图和原意。" if mode == "beautify"
-                   else "以第一张图片为主参考图，结合其他参考图片创作新图。")
+                   else "以第一张图片为主参考图，结合其他参考图片创作新图。" if mode == "reference"
+                   else "根据文字描述创作图片。")
     return "\n\n".join(part for part in (instruction, style_prompt.strip(), user_prompt.strip()) if part)
+
+
+def openai_base_endpoint(endpoint: str) -> str:
+    """Return the BASE_URL part of an OpenAI-compatible endpoint (no trailing slash).
+
+    A bare host such as https://relay.example.com gets the conventional /v1 prefix.
+    """
+    value = endpoint.rstrip("/")
+    suffix = "/images/generations"
+    if value.endswith(suffix):
+        # An explicit full endpoint is honoured verbatim; do not insert /v1.
+        return value[:-len(suffix)].rstrip("/")
+    parsed = urlsplit(value)
+    if parsed.path in ("", "/"):
+        value = urlunsplit((parsed.scheme, parsed.netloc, "/v1", "", ""))
+    return value.rstrip("/")
+
+
+def openai_images_endpoint(endpoint: str) -> str:
+    return openai_base_endpoint(endpoint) + "/images/generations"
 
 
 def _validate_url(value: str, allow_loopback_http: bool):
@@ -160,9 +182,30 @@ def _prepare_payload(parameters, cancelled):
 
 
 def _prepare_provider_payload(provider, parameters, cancelled):
+    if provider == "openai_compat":
+        return _prepare_text_payload(parameters, cancelled)
     if provider == "volcengine":
         return _prepare_payload(parameters, cancelled)
     return _prepare_reference_payload(provider, parameters, cancelled)
+
+
+def _prepare_text_payload(parameters, cancelled):
+    """OpenAI-compatible text-to-image: no source or reference images are sent."""
+    model, prompt, images, ratio = parameters
+    if (not isinstance(model, str) or not model.strip() or len(model) > 256
+            or any(ord(c) < 33 for c in model)):
+        raise _SafeError("图片模型无效。")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 24000 or "\x00" in prompt:
+        raise _SafeError("请填写有效的图片提示。")
+    if images:
+        raise _SafeError("该平台仅支持文生图。")
+    if ratio not in TEXT_IMAGE_SIZES:
+        raise _SafeError("图片比例无效。")
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    payload = {"model": model.strip(), "prompt": prompt, "n": 1,
+               "size": TEXT_IMAGE_SIZES[ratio]}
+    return QByteArray(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def _prepare_reference_payload(provider, parameters, cancelled):
@@ -421,7 +464,7 @@ class Operation(QObject):
         try:
             if self._client._closed:
                 raise _SafeError("图片服务已关闭。")
-            if not isinstance(self._provider, str) or self._provider not in PROVIDER_DEFAULTS:
+            if not isinstance(self._provider, str) or self._provider not in ALL_PROVIDER_DEFAULTS:
                 raise _SafeError("该平台尚无已接入的参考图模型。")
             parsed = _validate_url(self._endpoint, self._client._allow_loopback_http)
             if (not isinstance(self._key, str) or not self._key or len(self._key) > 8192
@@ -430,10 +473,17 @@ class Operation(QObject):
             timeout = MINIMAX_TIMEOUT_MS if self._provider == "minimax" else TOTAL_TIMEOUT_MS
             self._timer.start(PROBE_TIMEOUT_MS if self._kind == "probe" else timeout)
             if self._kind == "probe":
+                if parsed.query:
+                    raise _SafeError("该地址不支持无生成检测，鉴权未确认。")
+                if self._provider == "openai_compat":
+                    base = urlsplit(openai_base_endpoint(self._endpoint))
+                    url = urlunsplit((base.scheme, base.netloc, base.path.rstrip("/") + "/models", "", ""))
+                    self._send(url, "GET", authenticated=True)
+                    return
                 suffixes = (("/images/edits", "/images/generations") if self._provider == "minimax"
                             else ("/images/generations",))
                 suffix = next((ending for ending in suffixes if parsed.path.endswith(ending)), None)
-                if parsed.query or suffix is None:
+                if suffix is None:
                     raise _SafeError("该地址不支持无生成检测，鉴权未确认。")
                 path = parsed.path[:-len(suffix)] + "/models"
                 url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
@@ -461,7 +511,9 @@ class Operation(QObject):
         if error:
             self._finish(error=error)
         else:
-            self._send(self._endpoint, "POST", payload, authenticated=True)
+            url = (openai_images_endpoint(self._endpoint)
+                   if self._provider == "openai_compat" else self._endpoint)
+            self._send(url, "POST", payload, authenticated=True)
 
     def _send(self, url, method, payload=None, *, authenticated=False):
         if self._terminal:

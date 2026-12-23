@@ -30,7 +30,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 NATIVE_SOURCE = PROJECT / "src/native"
 REQUIRED = ("app.pyw", "ui.py", "storage.py", "migration.py", "legacy_export.js", "windows_integration.py",
             "app_settings.py", "ai_config.py", "image_platforms.py", "ui_controls.py", "volcengine_images.py", "ai_widgets.py", "settings_dialog.py",
-            "theme.py", "window_chrome.py", "ui_baseline.py", "interaction_feedback.py")
+            "theme.py", "window_chrome.py", "ui_baseline.py", "interaction_feedback.py", "openai_text.py")
 UI_KIT_FILES = frozenset((
     "ui-kit/tokens.css", "ui-kit/components.css", "ui-kit/loaders.css",
     "ui-kit/README.md", "ui-kit/assets/fonts/Inter-latin-1.woff2", "ui-kit/assets/fonts/OFL.txt",

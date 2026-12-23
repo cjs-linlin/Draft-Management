@@ -580,6 +580,7 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.store = store
         self.settings_store = AppSettings(store.data_dir)
         self._image_client = None
+        self._text_ai_client = None
         self._ai_previews = []
         self._settings_dialog = None
         self._maintenance_pending = False
@@ -758,6 +759,10 @@ class NativeWindow(QtWidgets.QMainWindow):
         self.upload_button = button('选择文件', 'minor', self.choose_files, 'upload')
         self.upload_button.setIconSize(QtCore.QSize(15, 15))
         media_title_line.addWidget(self.upload_button)
+        self.ai_image_button = button('AI 生图', 'minor', self.open_ai_text_image, 'image')
+        self.ai_image_button.setIconSize(QtCore.QSize(15, 15))
+        self.ai_image_button.setAccessibleName('AI 文生图')
+        media_title_line.addWidget(self.ai_image_button)
         self.media_paste = MediaAddButton(self.paste_media)
         self.media_paste.setAccessibleName('粘贴图片、视频或文档')
         self.text_section = QtWidgets.QWidget()
@@ -1546,6 +1551,88 @@ class NativeWindow(QtWidgets.QMainWindow):
             self._image_client=ImageClient(self,allow_loopback_http=self.test_mode)
         return self._image_client
 
+    @property
+    def text_ai_client(self):
+        if self._text_ai_client is None:
+            try:
+                from .openai_text import TextClient
+            except ImportError:
+                from openai_text import TextClient
+            self._text_ai_client=TextClient(self,allow_loopback_http=self.test_mode)
+        return self._text_ai_client
+
+    def page_text_for_ai(self, category_id, page_id):
+        """Page text for prompt assistance: bound 文字.txt first, then text cards."""
+        if not category_id or not page_id:
+            return ''
+        try:
+            if self.store.binding:
+                directory = self.store.page_directory(category_id, page_id, create=False)
+                path = directory / '文字.txt'
+                if path.is_file() and not path.is_symlink():
+                    with path.open('rb') as stream:
+                        raw = stream.read(256 * 1024 + 1)
+                    if len(raw) <= 256 * 1024:
+                        text = raw.decode('utf-8-sig', errors='replace')
+                        if text.strip():
+                            return text
+        except Exception:
+            pass
+        for category in self.state['categories']:
+            if category.get('id') == category_id:
+                for page in category.get('pages', []):
+                    if page.get('id') == page_id:
+                        return '\n\n'.join(card.get('text', '') for card in page.get('text', []))
+        return ''
+
+    def open_ai_text_image(self):
+        if self._importing or self._maintenance_pending or (self._job and self._job_kind != 'sync'):
+            return self.notify('请稍候。')
+        if not self.save_now():
+            return
+        try:
+            from .ai_widgets import AIImageDialog
+        except ImportError:
+            from ai_widgets import AIImageDialog
+        category, page = self.current_category(), self.current_page()
+        target = {'category_id': category['id'], 'page_id': page['id'], 'media_id': None}
+        dialog = AIImageDialog(self, target, b'', self.settings_store, self.image_client,
+                               text_client=self.text_ai_client, initial_mode='text2img')
+        self._ai_previews.append(dialog)
+        def closed(_):
+            if dialog in self._ai_previews:
+                self._ai_previews.remove(dialog)
+        dialog.finished.connect(closed)
+        dialog.settings_requested.connect(self.show_settings)
+        dialog.save_requested.connect(
+            lambda action, image, captured: self._commit_ai_generation(dialog, action, image, captured))
+        return self.show_modal(dialog)
+
+    def _commit_ai_generation(self, dialog, action, image, captured):
+        if not dialog.session_active:
+            return
+        if self._maintenance_pending or self._importing or (self._job and self._job_kind != 'sync'):
+            return dialog.save_failed('正在处理文件，请稍候。')
+        if not self.save_now():
+            return dialog.save_failed('保存失败，原图已保留。')
+        try:
+            metadata = {'mime_type': image.mime_type, 'extension': image.extension,
+                        'width': image.width, 'height': image.height}
+            if action == 'create':
+                result = self.store.create_generated(captured['category_id'], captured['page_id'],
+                                                     image.data, metadata)
+            else:
+                result = self.store.apply_generated(captured, image.data, metadata, action)
+            self.state = deepcopy(result['state'])
+            self._last_saved_hash = self._state_hash()
+            self._storage_epoch = getattr(self.store, 'storage_epoch', self._storage_epoch)
+            self.render()
+            if self.store.binding:
+                self.sync_timer.start(700)
+            dialog.commit_succeeded()
+        except Exception as exc:
+            dialog.save_failed('未保存：'+str(exc))
+
     def active_ai_preview(self):
         return next((dialog for dialog in reversed(self._ai_previews) if dialog.session_active),None)
 
@@ -1568,7 +1655,8 @@ class NativeWindow(QtWidgets.QMainWindow):
                 raw=source.read(64*1024*1024+1)
             if len(raw)>64*1024*1024:
                 raise ValueError('图片过大，请使用“打开原文件”。')
-            dialog=AIImageDialog(self,target,raw,self.settings_store,self.image_client)
+            dialog=AIImageDialog(self,target,raw,self.settings_store,self.image_client,
+                                 text_client=self.text_ai_client)
             if hasattr(dialog, 'set_image_name'):
                 dialog.set_image_name(model.get('name', ''))
         except Exception as exc:
@@ -1583,26 +1671,8 @@ class NativeWindow(QtWidgets.QMainWindow):
                 self._ai_previews.remove(dialog)
         dialog.finished.connect(closed)
         dialog.settings_requested.connect(self.show_settings)
-        def commit(action,image,captured):
-            if not dialog.session_active:
-                return
-            if self._maintenance_pending or self._importing or (self._job and self._job_kind!='sync'):
-                return dialog.save_failed('正在处理文件，请稍候。')
-            if not self.save_now():
-                return dialog.save_failed('保存失败，原图已保留。')
-            try:
-                result=self.store.apply_generated(captured,image.data,
-                    {'mime_type':image.mime_type,'extension':image.extension,'width':image.width,'height':image.height},action)
-                self.state=deepcopy(result['state'])
-                self._last_saved_hash=self._state_hash()
-                self._storage_epoch=getattr(self.store,'storage_epoch',self._storage_epoch)
-                self.render()
-                if self.store.binding:
-                    self.sync_timer.start(700)
-                dialog.commit_succeeded()
-            except Exception as exc:
-                dialog.save_failed('未保存：'+str(exc))
-        dialog.save_requested.connect(commit)
+        dialog.save_requested.connect(
+            lambda action, image, captured: self._commit_ai_generation(dialog, action, image, captured))
         def replace():
             files,_=QtWidgets.QFileDialog.getOpenFileNames(dialog,'替换素材','','所有文件 (*)')
             if not files or self._maintenance_pending or self._importing:
@@ -1977,4 +2047,6 @@ class NativeWindow(QtWidgets.QMainWindow):
             dialog.reject()
         if self._image_client is not None:
             self._image_client.shutdown()
+        if self._text_ai_client is not None:
+            self._text_ai_client.shutdown()
         event.accept()

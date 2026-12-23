@@ -21,3 +21,6 @@ obj/
 ai-settings.json
 app-settings.json
 .env*
+
+# 本机个人草稿数据，不入库、不推送
+草稿箱数据/
