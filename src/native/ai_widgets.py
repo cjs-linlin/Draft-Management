@@ -18,7 +18,7 @@ try:
     from .ai_config import style_entries, style_prompt
     from .ui_controls import ComboBox
     from .interaction_feedback import TruncatedTooltip, FeedbackMenu
-    from .image_platforms import (PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
+    from .image_platforms import (ALL_PROVIDER_CHOICES, PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
                                   PROVIDER_MODELS, reference_limits)
     from .volcengine_images import build_prompt
     from .openai_text import build_messages as build_prompt_messages
@@ -28,7 +28,7 @@ except ImportError:
     from ai_config import style_entries, style_prompt
     from ui_controls import ComboBox
     from interaction_feedback import TruncatedTooltip, FeedbackMenu
-    from image_platforms import (PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
+    from image_platforms import (ALL_PROVIDER_CHOICES, PROVIDER_CHOICES, TEXT_PROVIDER_CHOICES,
                                  PROVIDER_MODELS, reference_limits)
     from volcengine_images import build_prompt
     from openai_text import build_messages as build_prompt_messages
@@ -421,8 +421,8 @@ class AIImageDialog(Modal):
         self.model.setAccessibleName('生成模型')
         self.model._title_tooltip = TruncatedTooltip(self.model, self.model.currentText, 36)
         self.provider_selector = ComboBox()
-        for key, label in PROVIDER_CHOICES:
-            self.provider_selector.addItem(label, key)
+        for key, label in ALL_PROVIDER_CHOICES:
+            self.provider_selector.addItem('OpenAI' if key == 'openai_compat' else label, key)
         self.provider_selector.setAccessibleName('出图平台')
         self.provider_selector.setFixedWidth(126)
         self.settings_button = icon_button('settings', 'AI 接口设置', lambda: self.settings_requested.emit('ai'))
@@ -560,7 +560,7 @@ class AIImageDialog(Modal):
         self._apply_mode_visibility()
 
     def _providers_for_mode(self, mode=None):
-        return TEXT_PROVIDER_CHOICES if (mode or self.mode) == 'text2img' else PROVIDER_CHOICES
+        return TEXT_PROVIDER_CHOICES if (mode or self.mode) == 'text2img' else ALL_PROVIDER_CHOICES
 
     def _merge_provider_profile(self):
         profiles = self._settings.get('profiles', {})
@@ -571,9 +571,11 @@ class AIImageDialog(Modal):
         blocker = QtCore.QSignalBlocker(self.provider_selector)
         self.provider_selector.clear()
         for key, label in self._providers_for_mode():
-            self.provider_selector.addItem(label, key)
+            self.provider_selector.addItem('OpenAI' if key == 'openai_compat' else label, key)
         index = self.provider_selector.findData(self._provider_id)
         self.provider_selector.setCurrentIndex(max(0, index))
+        self.provider_selector.setToolTip('自定义 OpenAI 兼容' if self._provider_id == 'openai_compat'
+                                          else '选择出图平台')
         del blocker
 
     def _load_models(self, model=None, ratio=None):
@@ -611,6 +613,8 @@ class AIImageDialog(Modal):
             self._set_status('无法保存平台选择，请重新打开AI设置',True)
             return
         self._provider_id=provider
+        self.provider_selector.setToolTip('自定义 OpenAI 兼容' if provider == 'openai_compat'
+                                          else '选择出图平台')
         self._load_models()
         self._render_references()
 
@@ -687,6 +691,7 @@ class AIImageDialog(Modal):
             self._populate_providers()
             self._load_models()
         else:
+            self._populate_providers()
             self.model.setCurrentText(self._default_model())
         self._apply_mode_visibility()
         self._render_references()

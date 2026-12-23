@@ -6,6 +6,10 @@
 
 ## 项目约定
 
+- ai-image-012（2026-12-23）：自定义 OpenAI 兼容渠道默认输出 2K 尺寸：`TEXT_IMAGE_SIZES` 为 `original/1:1→2048x2048`、`4:3→2048x1536`、`16:9→2560x1440`、`3:4→1536x2048`、`9:16→1440x2560`；`_openai_edit_size` 的 `original` 按主图比例取 `2048x2048 / 2048x1536 / 1536x2048`。自定义渠道探针 GET `/models` 返回 404/405 或无效/缺失列表时降级为 `authenticated: False` + 服务可达提示，不报失败；401/403 仍失败。认证 POST 的 Qt 传输超时使用总超时（180s，MiniMax 600s），不得复用 30s 空闲超时，避免慢生图误报“网络连接失败”。证据 docs/text-to-image-text-ai.md。
+
+- ai-image-011（2026-12-23）：自定义 OpenAI 兼容渠道支持美化/参考生图：`/images/edits` multipart（单图 `image`、多图 `image[]`，PNG/JPEG/WEBP ≤14 张），文生图仍走 `/images/generations` JSON；`openai_base_endpoint` 兼容 `/images/generations` 与 `/images/edits` 后缀并自动补 `/v1`；`reference_limits('openai_compat')` 返回 `max_images=14`；图片面板美化/参考生图下拉包含全部 4 个平台（文生图仅自定义渠道），模式切换必须重建下拉列表。证据 docs/text-to-image-text-ai.md。
+
 - desktop-ui-010（2026-12-23）：主工作台最终极简精修 + 刷新性能优化。标题栏 56px，底边 1px `@line-soft`（#E5E7EB）；页码与右侧四按钮统一 32px（上下 12px 留白），右侧从左到右「刷新」「目录」「路径」（`toolbarAction` 浅灰圆角边框白底）与「复制文档」（深色实心胶囊 `primary`+`titlePill`），`<1000px` 切 32×32 纯图标；工作区顶部边距 16px；素材标题行移除「选择文件」「AI 生图」「刷新」按钮，文字区与素材区间加通栏 1px `sectionDivider`（上下 10px）；新增 Token `--line-soft`（同步 `theme-spec.json`），禁止字面色值。刷新改为后台 `_RefreshTask`（窗口级 QThreadPool 并发 1）+ 信号回主线程：只扫当前页、已登记文件按 size 跳过不哈希、外部重复按路径 `(size,mtime_ns)` 缓存、无新增 0 写入/0 同步/不重绘并提示「没有发现新素材，已是最新。」、刷新期间按钮禁用防重入；有新文件走 `_sync_incremental_page` 仅镜像目标页与说明文件（修订号不符自动回退全量同步）。证据 docs/workbench-refined-refresh.md。
 
 - desktop-ui-009（2026-12-23）：自定义标题栏合并为单行 48px：品牌 + 页码切换 + 可拖拽空白 + 操作按钮组 + 1×20 `@card-divider` 竖线 + 窗口控制；页码区左缘对齐工作区内容左缘（随侧栏 208/164/144 同步缩进）；操作按钮高度 36，宽度 `<1000px` 只显示图标（36×36，保留 tooltip/无障碍名）；标题栏空白区与品牌区保持拖拽/双击，交互控件消费自身点击。工作区移除旧 `toolbar`，main 边距 `(20,12,20,12)`；分区标题上下间距 8px，卡片行距 12px、列距 16px，底栏 32px，卡片高度 `round(unit*0.62)+34`（保证 1280×800/1440×900/1920×900 三行完整落屏）。证据 docs/workbench-titlebar.md。

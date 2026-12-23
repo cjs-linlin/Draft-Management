@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -83,8 +84,8 @@ class TextPayloadTests(unittest.TestCase):
         self.assertTrue(profile['api_endpoint'].rstrip('/').endswith('/v1'))
         self.assertEqual(profile['generation_model'], 'gpt-image-2')
         self.assertEqual(profile['refinement_model'], '')
-        with self.assertRaises(ValueError):
-            reference_limits('openai_compat', 'gpt-image-2')
+        limits = reference_limits('openai_compat', 'gpt-image-2')
+        self.assertEqual(limits, {'max_images': 14, 'original_ratio_only': False})
 
     def test_text_payload_shape_sizes_and_validation(self):
         for ratio, size in TEXT_IMAGE_SIZES.items():
@@ -95,8 +96,9 @@ class TextPayloadTests(unittest.TestCase):
             self.assertNotIn('image', payload)
             self.assertNotIn('images', payload)
             self.assertNotIn('response_format', payload)
-        self.assertEqual(TEXT_IMAGE_SIZES['16:9'], TEXT_IMAGE_SIZES['4:3'])
-        self.assertEqual(TEXT_IMAGE_SIZES['9:16'], TEXT_IMAGE_SIZES['3:4'])
+        self.assertEqual(TEXT_IMAGE_SIZES, {
+            'original': '2048x2048', '1:1': '2048x2048', '4:3': '2048x1536',
+            '16:9': '2560x1440', '3:4': '1536x2048', '9:16': '1440x2560'})
         invalid = [('', '提示', (), '1:1'), ('x y', '提示', (), '1:1'), ('m', '', (), '1:1'),
                    ('m', '提示', (b'image',), '1:1'), ('m', '提示', (), '2:1')]
         for model, prompt, images, ratio in invalid:
@@ -113,6 +115,13 @@ class TextPayloadTests(unittest.TestCase):
                          'https://relay.invalid/v1/images/generations')
         self.assertEqual(api.openai_images_endpoint('https://relay.invalid/images/generations'),
                          'https://relay.invalid/images/generations')
+        self.assertEqual(api.openai_edits_endpoint('https://relay.invalid'), 'https://relay.invalid/v1/images/edits')
+        self.assertEqual(api.openai_edits_endpoint('https://relay.invalid/v1/images/generations'),
+                         'https://relay.invalid/v1/images/edits')
+        self.assertEqual(api.openai_edits_endpoint('https://relay.invalid/v1/images/edits'),
+                         'https://relay.invalid/v1/images/edits')
+        self.assertEqual(api.openai_edits_endpoint('https://relay.invalid/images/generations'),
+                         'https://relay.invalid/images/edits')
         prompt = api.build_prompt('text2img', '一只猫', '极简风格')
         self.assertIn('一只猫', prompt)
         self.assertIn('极简风格', prompt)
@@ -131,6 +140,46 @@ class TextPayloadTests(unittest.TestCase):
         with self.assertRaises(api._SafeError) as caught:
             api._parse_response(raw, False, threading.Event(), 'openai_compat')
         self.assertIn('model not found', str(caught.exception))
+
+    def test_edits_multipart_payload_shape_sizes_and_validation(self):
+        body, boundary = api._prepare_provider_payload(
+            'openai_compat', ('relay-model', '让画面更明亮', (netfix.PNG,), 'original'), threading.Event())
+        raw = bytes(body)
+        self.assertIn(f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\nrelay-model\r\n'.encode(), raw)
+        self.assertIn(f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n让画面更明亮\r\n'.encode(), raw)
+        self.assertIn(b'name="n"\r\n\r\n1\r\n', raw)
+        self.assertIn(b'name="size"\r\n\r\n2048x1536\r\n', raw)
+        self.assertIn(b'name="image"; filename="image1.png"\r\nContent-Type: image/png\r\n\r\n' + netfix.PNG, raw)
+        self.assertNotIn(b'name="image[]"', raw)
+        self.assertTrue(raw.endswith(f'--{boundary}--\r\n'.encode()))
+        # Explicit ratios keep the documented 2K OpenAI size mapping; original picks the closest shape.
+        for ratio, expected in [('1:1', '2048x2048'), ('16:9', '2560x1440'), ('9:16', '1440x2560')]:
+            body, _ = api._prepare_openai_edit_payload(
+                ('relay-model', '提示', (netfix.PNG,), ratio), threading.Event())
+            self.assertIn(f'name="size"\r\n\r\n{expected}\r\n'.encode(), bytes(body))
+        portrait = netfix.png(24, 40)
+        body, _ = api._prepare_openai_edit_payload(
+            ('relay-model', '提示', (portrait,), 'original'), threading.Event())
+        self.assertIn(b'name="size"\r\n\r\n1536x2048\r\n', bytes(body))
+        square = netfix.png(32, 32)
+        body, _ = api._prepare_openai_edit_payload(
+            ('relay-model', '提示', (square,), 'original'), threading.Event())
+        self.assertIn(b'name="size"\r\n\r\n2048x2048\r\n', bytes(body))
+        body, boundary = api._prepare_openai_edit_payload(
+            ('relay-model', '提示', (netfix.PNG, netfix.PNG), '1:1'), threading.Event())
+        raw = bytes(body)
+        self.assertEqual(raw.count(b'name="image[]"'), 2)
+        self.assertIn(b'filename="image2.png"', raw)
+        invalid = [('', '提示', (netfix.PNG,), '1:1'), ('m', '', (netfix.PNG,), '1:1'),
+                   ('m', '提示', (), '1:1'), ('m', '提示', (netfix.PNG,), '2:1'),
+                   ('m', '提示', (b'not an image',), '1:1')]
+        for model, prompt, images, ratio in invalid:
+            with self.subTest(model=model, prompt=prompt, ratio=ratio):
+                with self.assertRaises(api._SafeError):
+                    api._prepare_openai_edit_payload((model, prompt, images, ratio), threading.Event())
+        bmp = netfix.png(32, 24, fmt='BMP')
+        with self.assertRaises(api._SafeError):
+            api._prepare_openai_edit_payload(('m', '提示', (bmp,), '1:1'), threading.Event())
 
 
 class DeepSeekMessageTests(unittest.TestCase):
@@ -253,7 +302,7 @@ class LoopbackTests(unittest.TestCase):
         self.assertEqual((method, path), ('POST', '/v1/images/generations'))
         self.assertEqual(headers['Authorization'], 'Bearer ' + KEY)
         payload = json.loads(body)
-        self.assertEqual(payload, {'model': 'gpt-image-2', 'prompt': '一只猫', 'n': 1, 'size': '1536x1024'})
+        self.assertEqual(payload, {'model': 'gpt-image-2', 'prompt': '一只猫', 'n': 1, 'size': '2560x1440'})
         self.server.records = []
         self.server.response = lambda *_: netfix.json_response({'data': [{'id': 'gpt-image-2'}]})
         operation = client.probe(endpoint=self.origin + '/v1', api_key=KEY, provider='openai_compat')
@@ -262,20 +311,79 @@ class LoopbackTests(unittest.TestCase):
         self.assertTrue(results[0]['authenticated'])
         self.assertEqual((self.server.records[0][0], self.server.records[0][1]), ('GET', '/v1/models'))
 
-    def test_openai_compatible_rejects_images_and_reflected_error(self):
+    def test_openai_compatible_edit_uploads_multipart_and_handles_errors(self):
         client = api.ImageClient(allow_loopback_http=True)
         self.addCleanup(client.shutdown)
-        operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='gpt-image-2',
-                                    prompt='提示', images=[netfix.PNG], ratio='1:1', provider='openai_compat')
+        operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='tt-image-2.6',
+                                    prompt='把无人机美化得更明亮', images=[netfix.PNG, netfix.PNG],
+                                    ratio='16:9', provider='openai_compat')
+        results, errors, _ = self.wait(operation)
+        self.assertFalse(errors)
+        self.assertEqual(results[0].data, netfix.PNG)
+        method, path, headers, body = self.server.records[0]
+        self.assertEqual((method, path), ('POST', '/v1/images/edits'))
+        self.assertEqual(headers['Authorization'], 'Bearer ' + KEY)
+        content_type = headers['Content-Type']
+        self.assertTrue(content_type.startswith('multipart/form-data; boundary='))
+        boundary = content_type.split('boundary=', 1)[1]
+        self.assertIn(f'--{boundary}\r\n'.encode(), body)
+        self.assertIn(b'name="model"\r\n\r\ntt-image-2.6\r\n', body)
+        self.assertIn('name="prompt"\r\n\r\n把无人机美化得更明亮\r\n'.encode(), body)
+        self.assertIn(b'name="size"\r\n\r\n2560x1440\r\n', body)
+        self.assertEqual(body.count(b'name="image[]"'), 2)
+        self.assertEqual(body.count(netfix.PNG), 2)
+        # Invalid image bytes fail locally without touching the network.
+        self.server.records = []
+        operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='tt-image-2.6',
+                                    prompt='提示', images=[b'not an image'], ratio='1:1', provider='openai_compat')
         _, errors, _ = self.wait(operation)
-        self.assertIn('文生图', errors[0])
+        self.assertTrue(errors)
         self.assertEqual(self.server.records, [])
+        # Reflected credentials are redacted from provider errors.
         self.server.response = lambda *_: netfix.json_response({'error': {'message': KEY}}, status=401)
-        operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='gpt-image-2',
-                                    prompt='提示', images=[], ratio='1:1', provider='openai_compat')
+        operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='tt-image-2.6',
+                                    prompt='提示', images=[netfix.PNG], ratio='1:1', provider='openai_compat')
         _, errors, _ = self.wait(operation)
         self.assertIn('API密钥无效', errors[0])
         self.assertNotIn(KEY, errors[0])
+
+    def test_openai_compatible_probe_tolerates_missing_models_route(self):
+        client = api.ImageClient(allow_loopback_http=True)
+        self.addCleanup(client.shutdown)
+        for status in (404, 405):
+            with self.subTest(status=status):
+                self.server.records = []
+                self.server.response = lambda *_, status=status: netfix.json_response(
+                    {'error': {'message': 'not supported'}}, status)
+                result, errors, _ = self.wait(client.probe(endpoint=self.origin + '/v1',
+                                                           api_key=KEY, provider='openai_compat'))
+                self.assertFalse(errors)
+                self.assertFalse(result[0]['authenticated'])
+                self.assertIn('未提供模型列表', result[0]['note'])
+                self.assertEqual((self.server.records[0][0], self.server.records[0][1]), ('GET', '/v1/models'))
+        # 401/403 still report an authentication failure, never a false pass.
+        for status in (401, 403):
+            with self.subTest(status=status):
+                self.server.response = lambda *_, status=status: netfix.json_response(
+                    {'error': {'message': KEY}}, status=status)
+                result, errors, _ = self.wait(client.probe(endpoint=self.origin + '/v1',
+                                                           api_key=KEY, provider='openai_compat'))
+                self.assertFalse(result)
+                self.assertTrue(errors)
+                self.assertNotIn(KEY, errors[0])
+
+    def test_slow_generation_uses_total_timeout_not_idle_timeout(self):
+        client = api.ImageClient(allow_loopback_http=True)
+        self.addCleanup(client.shutdown)
+        body = json.dumps({'data': [{'b64_json': base64.b64encode(netfix.PNG).decode()}]}).encode()
+        self.server.response = lambda *_: (200, {'Content-Type': 'application/json'}, body, 0.2)
+        with patch.object(api, 'IDLE_TIMEOUT_MS', 50):
+            operation = client.generate(endpoint=self.origin + '/v1', api_key=KEY, model='tt-image-2.6',
+                                        prompt='慢速生成', images=[netfix.PNG], ratio='16:9',
+                                        provider='openai_compat')
+            results, errors, _ = self.wait(operation)
+        self.assertFalse(errors)
+        self.assertEqual(results[0].data, netfix.PNG)
 
     def test_deepseek_complete_probe_and_failure(self):
         client = ds.TextClient(allow_loopback_http=True)
@@ -552,7 +660,9 @@ class TextToImageUITests(unittest.TestCase):
         dialog = self.window.preview_media(page, page['media'][0])
         settle()
         self.assertEqual(dialog.mode, 'beautify')
-        self.assertEqual(dialog.provider_selector.count(), 3)
+        self.assertEqual(dialog.provider_selector.count(), 4)
+        self.assertEqual([dialog.provider_selector.itemData(i) for i in range(4)],
+                         ['volcengine', 'minimax', 'siliconflow', 'openai_compat'])
         self.assertFalse(dialog.prompt_ai_button.isVisible())
         self.assertTrue(dialog.refs_canvas.isVisible())
         QtTest.QTest.mouseClick(dialog.mode_buttons['text2img'], QtCore.Qt.MouseButton.LeftButton)
@@ -579,10 +689,42 @@ class TextToImageUITests(unittest.TestCase):
         QtTest.QTest.mouseClick(dialog.mode_buttons['beautify'], QtCore.Qt.MouseButton.LeftButton)
         settle()
         self.assertEqual(dialog.mode, 'beautify')
-        self.assertEqual(dialog.provider_selector.currentData(), 'volcengine')
-        self.assertEqual(dialog.provider_selector.count(), 3)
+        self.assertEqual(dialog.provider_selector.currentData(), 'openai_compat')
+        self.assertEqual(dialog.provider_selector.count(), 4)
         self.assertTrue(dialog.refs_canvas.isVisible())
         self.assertFalse(dialog.prompt_ai_button.isVisible())
+
+    def test_configured_custom_provider_visible_in_beautify_and_reference_modes(self):
+        profiles = self.window.settings_store.snapshot()['profiles']
+        profiles['openai_compat']['generation_model'] = 'tt-image-2.6'
+        self.window.settings_store.update({'selected_provider': 'openai_compat', 'profiles': profiles})
+        self.window.add_blob(self.original, 'fixture.png', 'image/png')
+        page = self.window.current_page()
+        dialog = self.window.preview_media(page, page['media'][0])
+        settle()
+        self.assertEqual(dialog.mode, 'beautify')
+        self.assertEqual(dialog.provider_selector.currentData(), 'openai_compat')
+        self.assertEqual(dialog.provider_selector.currentText(), 'OpenAI')
+        self.assertEqual(dialog.provider_selector.toolTip(), '自定义 OpenAI 兼容')
+        self.assertEqual(dialog.model.currentText(), 'tt-image-2.6')
+        self.assertIn('openai_compat',
+                      [dialog.provider_selector.itemData(i) for i in range(dialog.provider_selector.count())])
+        QtTest.QTest.mouseClick(dialog.mode_buttons['reference'], QtCore.Qt.MouseButton.LeftButton)
+        settle()
+        self.assertEqual(dialog.mode, 'reference')
+        self.assertEqual(dialog.provider_selector.currentData(), 'openai_compat')
+        self.assertEqual(dialog.provider_selector.findData('openai_compat'), 3)
+        self.assertEqual(dialog.model.currentText(), 'tt-image-2.6')
+        dialog.prompt.setPlainText('把这些参考图合成一张更明亮的封面')
+        QtTest.QTest.mouseClick(dialog.generate_button, QtCore.Qt.MouseButton.LeftButton)
+        settle()
+        request = self.requests[-1]
+        self.assertEqual(request['provider'], 'openai_compat')
+        self.assertEqual(request['endpoint'], 'https://relay.invalid/v1')
+        self.assertEqual(request['model'], 'tt-image-2.6')
+        self.assertEqual(request['images'], [self.original])
+        operation = self.window._image_client.operations[-1]
+        operation.failed.emit('合成测试结束'); operation.finished.emit(); settle()
 
     def test_settings_page_configures_compatible_channel_and_deepseek(self):
         settings = self.window.show_settings('ai')

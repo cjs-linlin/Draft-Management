@@ -26,9 +26,9 @@ PROVIDER_MODELS = {
     'siliconflow': ['Qwen/Qwen-Image-Edit-2509', 'Qwen/Qwen-Image-Edit'],
     'openai_compat': [],
 }
-# Ratio -> OpenAI-compatible image size. "original" has no source image here.
-TEXT_IMAGE_SIZES = {'original': '1024x1024', '1:1': '1024x1024', '4:3': '1536x1024',
-                    '16:9': '1536x1024', '3:4': '1024x1536', '9:16': '1024x1536'}
+# Ratio -> OpenAI-compatible image size (2K). "original" has no source image here.
+TEXT_IMAGE_SIZES = {'original': '2048x2048', '1:1': '2048x2048', '4:3': '2048x1536',
+                    '16:9': '2560x1440', '3:4': '1536x2048', '9:16': '1440x2560'}
 
 
 def default_profiles():
@@ -38,7 +38,7 @@ def default_profiles():
 def reference_limits(provider, model):
     """Application upload bounds, never a model allowlist or capability guess."""
     if provider == 'openai_compat':
-        raise ValueError('该平台仅支持文生图。')
+        return {'max_images': 14, 'original_ratio_only': False}
     if provider not in PROVIDER_DEFAULTS:
         raise ValueError('该平台尚无已接入的参考图模型。')
     # Suggestions above are never an allowlist. Submit user IDs and all images

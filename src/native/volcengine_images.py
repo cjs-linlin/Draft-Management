@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import ipaddress
 import json
 import math
+import secrets
 from pathlib import Path
 import stat
 import threading
@@ -76,10 +77,10 @@ def openai_base_endpoint(endpoint: str) -> str:
     A bare host such as https://relay.example.com gets the conventional /v1 prefix.
     """
     value = endpoint.rstrip("/")
-    suffix = "/images/generations"
-    if value.endswith(suffix):
-        # An explicit full endpoint is honoured verbatim; do not insert /v1.
-        return value[:-len(suffix)].rstrip("/")
+    for suffix in ("/images/generations", "/images/edits"):
+        if value.endswith(suffix):
+            # An explicit full endpoint is honoured verbatim; do not insert /v1.
+            return value[:-len(suffix)].rstrip("/")
     parsed = urlsplit(value)
     if parsed.path in ("", "/"):
         value = urlunsplit((parsed.scheme, parsed.netloc, "/v1", "", ""))
@@ -88,6 +89,10 @@ def openai_base_endpoint(endpoint: str) -> str:
 
 def openai_images_endpoint(endpoint: str) -> str:
     return openai_base_endpoint(endpoint) + "/images/generations"
+
+
+def openai_edits_endpoint(endpoint: str) -> str:
+    return openai_base_endpoint(endpoint) + "/images/edits"
 
 
 def _validate_url(value: str, allow_loopback_http: bool):
@@ -183,10 +188,82 @@ def _prepare_payload(parameters, cancelled):
 
 def _prepare_provider_payload(provider, parameters, cancelled):
     if provider == "openai_compat":
-        return _prepare_text_payload(parameters, cancelled)
+        return (_prepare_openai_edit_payload(parameters, cancelled)
+                if parameters[2] else _prepare_text_payload(parameters, cancelled))
     if provider == "volcengine":
         return _prepare_payload(parameters, cancelled)
     return _prepare_reference_payload(provider, parameters, cancelled)
+
+
+def _openai_edit_size(primary, ratio):
+    if ratio != "original":
+        return TEXT_IMAGE_SIZES[ratio]
+    aspect = primary.width / primary.height
+    if aspect > 1.1:
+        return "2048x1536"
+    if aspect < 0.9:
+        return "1536x2048"
+    return "2048x2048"
+
+
+def _prepare_openai_edit_payload(parameters, cancelled):
+    """OpenAI-compatible edits: multipart upload, preserving provider bounds."""
+    model, prompt, images, ratio = parameters
+    if (not isinstance(model, str) or not model.strip() or len(model) > 256
+            or any(ord(c) < 33 for c in model)):
+        raise _SafeError("图片模型无效。")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 24000 or "\x00" in prompt:
+        raise _SafeError("请填写有效的图片提示。")
+    if not isinstance(images, (list, tuple)) or not 1 <= len(images) <= MAX_INPUT_IMAGES:
+        raise _SafeError("参考图片须为1至14张。")
+    if ratio not in TEXT_IMAGE_SIZES:
+        raise _SafeError("图片比例无效。")
+    limits = reference_limits("openai_compat", model)
+    if len(images) > limits["max_images"]:
+        raise _SafeError(f"该模型最多支持{limits['max_images']}张参考图片。")
+    prepared = []
+    total = 0
+    primary = None
+    for source in images:
+        if cancelled.is_set():
+            raise _SafeError("已取消。")
+        data = _read_input(source, cancelled)
+        total += len(data)
+        if total > MAX_INPUT_BYTES:
+            raise _SafeError("参考图片总大小超过限制。")
+        inspected = _inspect_image(data, cancelled)
+        if inspected.extension not in ("png", "jpg", "webp"):
+            raise _SafeError("该平台参考图片仅支持PNG、JPEG或WEBP。")
+        primary = primary or inspected
+        prepared.append((inspected, data))
+    if cancelled.is_set():
+        raise _SafeError("已取消。")
+    boundary = "----DraftBox" + secrets.token_hex(16)
+    body = QByteArray()
+
+    def add_field(name, value):
+        body.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'.encode("ascii"))
+        body.append(value.encode("utf-8"))
+        body.append(b"\r\n")
+
+    add_field("model", model.strip())
+    add_field("prompt", prompt)
+    add_field("n", "1")
+    add_field("size", _openai_edit_size(primary, ratio))
+    field = "image" if len(prepared) == 1 else "image[]"
+    for index, (inspected, data) in enumerate(prepared, 1):
+        if cancelled.is_set():
+            raise _SafeError("已取消。")
+        body.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; '
+                    f'filename="image{index}.{inspected.extension}"\r\n'
+                    f'Content-Type: {inspected.mime_type}\r\n\r\n'.encode("ascii"))
+        for offset in range(0, len(data), 1024 * 1024):
+            if cancelled.is_set():
+                raise _SafeError("已取消。")
+            body.append(data[offset:offset + 1024 * 1024])
+        body.append(b"\r\n")
+    body.append(f"--{boundary}--\r\n".encode("ascii"))
+    return body, boundary
 
 
 def _prepare_text_payload(parameters, cancelled):
@@ -510,12 +587,17 @@ class Operation(QObject):
             return
         if error:
             self._finish(error=error)
+        elif isinstance(payload, tuple):
+            body, boundary = payload
+            self._send(openai_edits_endpoint(self._endpoint), "POST", body, authenticated=True,
+                       content_type="multipart/form-data; boundary=" + boundary)
         else:
             url = (openai_images_endpoint(self._endpoint)
                    if self._provider == "openai_compat" else self._endpoint)
             self._send(url, "POST", payload, authenticated=True)
 
-    def _send(self, url, method, payload=None, *, authenticated=False):
+    def _send(self, url, method, payload=None, *, authenticated=False,
+              content_type="application/json"):
         if self._terminal:
             return
         try:
@@ -532,8 +614,11 @@ class Operation(QObject):
                           QNetworkRequest.Attribute.CookieSaveControlAttribute,
                           QNetworkRequest.Attribute.AuthenticationReuseAttribute):
             request.setAttribute(attribute, QNetworkRequest.LoadControl.Manual)
-        request.setTransferTimeout(MINIMAX_TIMEOUT_MS if authenticated and method == "POST"
-                                   and self._provider == "minimax" else IDLE_TIMEOUT_MS)
+        if authenticated and method == "POST":
+            transfer_timeout = MINIMAX_TIMEOUT_MS if self._provider == "minimax" else TOTAL_TIMEOUT_MS
+        else:
+            transfer_timeout = IDLE_TIMEOUT_MS
+        request.setTransferTimeout(transfer_timeout)
         request.setDecompressedSafetyCheckThreshold(1024 * 1024)
         request.setRawHeader(b"Accept-Encoding", b"identity")
         if authenticated:
@@ -544,7 +629,7 @@ class Operation(QObject):
         manager = self._client._manager if authenticated else self._client._download_manager
         self._buffer = bytearray()
         if method == "POST":
-            request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, "application/json")
+            request.setHeader(QNetworkRequest.KnownHeaders.ContentTypeHeader, content_type)
             reply = manager.post(request, payload)
         else:
             reply = manager.get(request)
@@ -581,6 +666,11 @@ class Operation(QObject):
         reply = self._reply
         status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
         if isinstance(status, int) and not 200 <= status < 300:
+            if (self._kind == "probe" and self._provider == "openai_compat"
+                    and status in (404, 405)):
+                self._finish(result={"authenticated": False, "models": [],
+                                     "note": "服务可达，该平台未提供模型列表接口，鉴权未确认。"})
+                return
             message = ({401: "API密钥无效或已失效。", 403: "API权限不足。",
                         404: "服务地址不存在或不支持检测，鉴权未确认。",
                         405: "该服务不支持此操作，鉴权未确认。", 429: "请求受限，请稍后手动重试。"}.get(status)
@@ -595,7 +685,20 @@ class Operation(QObject):
             self._finish(error=message)
             return
         if reply.error() != QNetworkReply.NetworkError.NoError or not isinstance(status, int):
-            self._finish(error="网络连接失败，请检查网络或服务地址。")
+            error_code = reply.error()
+            if error_code == QNetworkReply.NetworkError.TimeoutError:
+                message = "请求超时，请稍后手动重试。"
+            elif error_code == QNetworkReply.NetworkError.OperationCanceledError:
+                message = "请求超时或被中止，请稍后重试。"
+            elif error_code == QNetworkReply.NetworkError.HostNotFoundError:
+                message = "无法解析服务地址，请检查网络或服务地址。"
+            elif error_code == QNetworkReply.NetworkError.ConnectionRefusedError:
+                message = "服务拒绝连接，请检查网络或服务地址。"
+            elif error_code == QNetworkReply.NetworkError.RemoteHostClosedError:
+                message = "服务提前关闭连接，请稍后重试。"
+            else:
+                message = "网络连接失败，请检查网络或服务地址。"
+            self._finish(error=message)
             return
         raw, self._buffer = self._buffer, bytearray()
         self._reply = None
@@ -612,6 +715,11 @@ class Operation(QObject):
         if self._terminal:
             return
         if error:
+            if (self._kind == "probe" and self._provider == "openai_compat"
+                    and any(marker in error for marker in ("无效的JSON", "内容不完整", "模型列表无效"))):
+                self._finish(result={"authenticated": False, "models": [],
+                                     "note": "服务可达，该平台未提供模型列表接口，鉴权未确认。"})
+                return
             self._finish(error=error)
         elif isinstance(result, str):
             if self._secret and self._secret in result:

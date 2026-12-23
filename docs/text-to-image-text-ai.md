@@ -13,7 +13,7 @@
 ## 实现摘要
 
 - **数据目录**：`.gitignore` 忽略 `草稿箱数据/`；`AGENTS.md` 记录固定目录；`build/bind-project-data.py` 只读复制旧目录 → 哈希/文件清单校验 → `Storage.bind(新路径, 原 rootId)` → `sync()`；原目录保留作备份。
-- **文生图渠道** `openai_compat`（`image_platforms.py`）：默认 `https://api.openai.com/v1` / `gpt-image-2`，模型可自填透传；只出现在「文生图」Tab 的平台选择器中。`volcengine_images.py`：POST `{base}/images/generations`，body `{model, prompt, n:1, size}`；BASE_URL 自动补 `/images/generations`；比例映射 `1:1→1024x1024`、`4:3/16:9→1536x1024`、`3:4/9:16→1024x1536`、`跟随原图→1024x1024`；响应兼容 `data[0].b64_json` 与 url；探针 GET `{base}/models`。
+- **自定义 OpenAI 兼容渠道** `openai_compat`（`image_platforms.py`）：默认 `https://api.openai.com/v1` / `gpt-image-2`，模型可自填透传；「美化 / 参考生图」与设置页均显示该平台。`volcengine_images.py`：文生图 POST `{base}/images/generations`（JSON `{model, prompt, n:1, size}`）；美化/参考生图 POST `{base}/images/edits`（multipart：`model`、`prompt`、`n=1`、`size`，单图字段 `image`、多图字段 `image[]`，仅 PNG/JPEG/WEBP），BASE_URL 自动补 `/v1`，显式 `/images/generations` 或 `/images/edits` 结尾自动换算对应端点；比例映射 `1:1→1024x1024`、`4:3/16:9→1536x1024`、`3:4/9:16→1024x1536`、`跟随原图` 按主图比例就近取上述尺寸；响应兼容 `data[0].b64_json` 与 url；探针 GET `{base}/models`。
 - **通用文本 AI**：`app_settings.py` 升至 v4（v1–v3 自动迁移、加载不写盘），配置键 `text_ai`（默认占位 `https://api.deepseek.com` / `deepseek-chat`），凭据走 DPAPI（独立熵 `…:text_ai`），可留空；Endpoint 允许 http/https（禁止账号密码、片段、空白、反斜杠）。
 - **文本 AI 客户端** `src/native/openai_text.py`：POST `{base}/chat/completions`（`/chat/completions` 结尾原样）；`api_key` 为空时不发送 `Authorization`；探针 GET `{base}/models`；超时、响应大小、脱敏、无重试规则沿用现有网络层。
 - **UI**：图片处理面板顶部三 Tab「美化｜参考生图｜文生图」；文生图保留风格预设、隐藏参考图区与对比按钮，提示词行含「AI 生成提示词」按钮；生成完成后自动 `create_generated` 入库为新卡「AI 生图 N」并触发同步到当前页 `素材/`。素材区标题行「选择文件」旁新增「AI 生图」入口（无需先有图片）。提示词生成逻辑：提示词框非空 → 结合所选风格预设模板扩写；为空 → 读当前页 `文字.txt`（缺/空则回退内存文字卡片）→ 结合风格模板提炼；回填提示词框，不自动出图。
@@ -39,4 +39,21 @@
 - **v3 设置无法加载**：真实 v3 文件没有 `openai_compat` 平台配置，v4 校验要求完整平台集，导致「设置文件无法读取」且禁止保存。修复：v<4 迁移时为缺失平台补齐默认配置；用真实 `app-settings.json` 副本验证可正常加载为 v4（`load_error` 为空，旧 Key/模型保留）。
 - **裸域名 Endpoint 路由错误**：`https://othersapi.com` 未带 `/v1` 时探针/生成发到 `/models`、`/images/generations` 得到非 JSON 网页。修复：图片与文本接口在路径为空时自动补 `/v1`；显式 `/images/generations`、`/chat/completions` 结尾原样使用。
 - **两条探针结果区分**：状态前缀改为「平台：」与「文本 AI：」。
+
+## 修复轮（2026-12-23，自定义平台在参考生图缺失）
+
+- **现象**：设置在「AI 接口设置」选择「自定义 OpenAI 兼容」并保存 `tt-image-2.6` 后，打开已有图片的「参考生图 / 美化」平台下拉只列出火山方舟、MiniMax、硅基流动。
+- **根因**：自定义渠道最初被硬编码为仅文生图（`PROVIDER_CHOICES` 不含 `openai_compat`，`reference_limits` 直接抛错），面板按模式过滤下拉。
+- **修复**：美化/参考生图平台选择器加入「自定义 OpenAI 兼容」（面板下拉因宽度显示为「OpenAI」，Tooltip 为「自定义 OpenAI 兼容」），文生图仍仅显示该渠道；客户端新增 OpenAI 兼容 `/images/edits` multipart 上传（单图 `image` / 多图 `image[]`，PNG/JPEG/WEBP，最多 14 张，`跟随原图` 按主图比例选择 1024×1024 / 1536×1024 / 1024×1536），文生图继续走 JSON `/images/generations`；修正从文生图切回美化时下拉列表未重建。测试覆盖 multipart 结构、loopback `/images/edits` 请求、错误脱敏、配置平台在美化/参考生图的可见性与生成参数。
+- **验证**：`test_text_to_image.py` + `test_volcengine_images.py` + `test_multi_provider_ui.py` + `test_detail_pages.py` → 55 passed, 26 subtests passed；全量 `QT_QPA_PLATFORM=offscreen python -m pytest tests/native -q` → **325 passed, 1 skipped, 146 subtests passed**（509.70s，EXIT:0）。离屏视觉自查 `output/image-panel-custom-reference-preview.png`（1280×800，参考生图选中「OpenAI」与 `tt-image-2.6`）。
+- **安装更新**：用户关闭窗口后执行 `python build/install-native.py --update --no-launch` → `status: updated`，`data_unchanged: true`，报告 `native-backups/20261223T083140Z-update-38cc479f/update-report.json`；`ai_widgets.py`、`image_platforms.py`、`volcengine_images.py` 源码、报告与安装目录 SHA-256 一致。
 - **复测**：`python -m pytest tests/native` → **290 passed, 1 skipped**；`build/install-native.py --update --no-launch` 再次更新，报告 `native-backups/20261223T032028Z-update-ca714647/update-report.json`；57 个程序文件与源码哈希一致，更新前后数据文件哈希一致，绑定路径不变，revision 102。
+
+## 修复轮（2026-12-23，2K 尺寸与模型列表探针兼容）
+
+- **2K 尺寸映射**：`image_platforms.py::TEXT_IMAGE_SIZES` 调整为 `original/1:1→2048x2048`、`4:3→2048x1536`、`16:9→2560x1440`、`3:4→1536x2048`、`9:16→1440x2560`；`volcengine_images.py::_openai_edit_size` 的 `original` 按主图比例选择 `2048x2048 / 2048x1536 / 1536x2048`（平台接受 16 的倍数、总像素 65 万~830 万的自定义尺寸）。界面设置无需变更。
+- **测试连接兼容**：自定义 OpenAI 兼容渠道探针仍优先 GET `{base}/models`；若平台返回 404/405、无效 JSON 或缺失模型列表（例如仅提供 `/v1/images/generations` 的网关），不再显示“失败”，返回“服务可达，该平台未提供模型列表接口，鉴权未确认。”；401/403 仍按鉴权失败处理，不误报成功。设置页展示探针返回的具体提示。
+- **生成超时修复**：此前所有请求复用 30s 空闲传输超时（`IDLE_TIMEOUT_MS`），2K 生图/精修服务端耗时超过 30s 时会被 Qt 提前中止并误报“网络连接失败”。现认证 POST 的传输超时与总超时一致（普通平台 180s、MiniMax 600s），GET/探针保持 30s；中止/超时/域名解析失败/拒绝连接/服务提前断开分别给出明确提示。
+- **验证**：`test_text_to_image.py` + `test_volcengine_images.py` + `test_multi_provider_ui.py` → 53 passed, 30 subtests passed（含慢生成 > 原空闲超时的 loopback 用例）；全量 `QT_QPA_PLATFORM=offscreen python -m pytest tests/native -q` → **327 passed, 1 skipped, 150 subtests passed**（472.78s，EXIT:0）。
+- **安装更新**：用户关闭窗口后执行 `python build/install-native.py --update --no-launch` → `status: updated`，`data_unchanged: true`，报告 `native-backups/20261223T090858Z-update-39af28fe/update-report.json`；`ai_widgets.py`、`image_platforms.py`、`volcengine_images.py`、`settings_dialog.py`、`storage.py` 源码/报告/安装目录 SHA-256 一致。
+- **稳定性补充**：`storage.py` 的 Windows 原子替换（`os.replace`/独占 `os.rename`）增加最多 6 次、20ms 递增等待的 PermissionError 重试，解决索引器/杀软短暂占用临时文件导致的全量测试偶发失败。

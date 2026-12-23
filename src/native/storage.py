@@ -23,6 +23,7 @@ import sqlite3
 import stat
 import tempfile
 import threading
+import time
 import uuid
 import zipfile
 
@@ -189,13 +190,32 @@ def _digest(path: Path) -> tuple[str, int]:
     return sha.hexdigest(), size
 
 
+def _replace_file(source, target):
+    # Windows indexers/antivirus can briefly lock a file just written; bounded retry.
+    for attempt in range(6):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 5:
+                raise
+            time.sleep(0.02 * (attempt + 1))
+
+
 def _publish(temporary: Path, target: Path, replace=True):
     _no_links(target)
     if replace:
-        os.replace(temporary, target)
+        _replace_file(temporary, target)
     elif os.name == "nt":
         # Windows rename is exclusive; a file created since preflight is preserved.
-        os.rename(temporary, target)
+        for attempt in range(6):
+            try:
+                os.rename(temporary, target)
+                return
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
     else:
         os.link(temporary, target)
         temporary.unlink()
@@ -447,7 +467,7 @@ class Storage:
                             and _digest(target) != (digest, size))):
                     raise StorageError("已有素材损坏，已停止保存")
             else:
-                os.replace(temporary, target)
+                _replace_file(temporary, target)
             info = target.stat()
             self._verified_assets[(digest, size)] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino)
             return {"sha256": digest, "size": size}
@@ -911,7 +931,7 @@ class Storage:
                 source = item["source"]
                 if os.path.normcase(os.path.abspath(str(source))) in target_norm:
                     temporary = source.with_name(".draftbox-adopt-" + uuid.uuid4().hex + ".tmp")
-                    os.replace(source, temporary)
+                    _replace_file(source, temporary)
                     moved.append((source, temporary, item))
             sync_result = None
             if use_incremental:
@@ -1587,7 +1607,7 @@ class Storage:
             with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
             _no_links(target)
-            os.replace(temporary, target)
+            _replace_file(temporary, target)
             return target
         finally:
             temporary.unlink(missing_ok=True)

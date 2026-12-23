@@ -677,7 +677,11 @@ class SettingsDialog(Modal):
             self._probe=operation
             def success(result):
                 if self._alive:
-                    self.probe_status.setText('平台：' + ('连接正常，鉴权通过。' if result.get('authenticated') else '服务可达，鉴权未确认。'))
+                    if result.get('authenticated'):
+                        text = '连接正常，鉴权通过。'
+                    else:
+                        text = result.get('note') or '服务可达，鉴权未确认。'
+                    self.probe_status.setText('平台：' + text)
             def failure(message):
                 if self._alive:
                     self.probe_status.setText('平台：' + str(message))
